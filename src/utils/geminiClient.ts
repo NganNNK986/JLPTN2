@@ -1,0 +1,167 @@
+import {
+  ReadingPassage,
+  SkillType,
+  StarOrderQuestion,
+  StudyItem,
+  StudyPackMeta,
+  StudySkillType,
+} from '../types/jlpt';
+import { createInitialSrs } from './srs';
+
+export interface GeneratePackRequest {
+  skill: SkillType;
+  topic: string;
+  count: number;
+  focusNote?: string;
+  excludeTerms?: string[];
+}
+
+export interface GeneratePackResult {
+  pack: StudyPackMeta;
+  items: StudyItem[];
+  starQuestions: StarOrderQuestion[];
+  passages: ReadingPassage[];
+}
+
+export async function generateStudyPackFromGemini(
+  req: GeneratePackRequest
+): Promise<GeneratePackResult> {
+  const response = await fetch('/api/generate-pack', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(req),
+  });
+
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(
+      typeof payload?.error === 'string'
+        ? payload.error
+        : `Máy chủ trả về lỗi (${response.status}). Vui lòng thử lại.`
+    );
+  }
+
+  const nowIso = new Date().toISOString();
+  const packId = `gemini-${req.skill}-${Date.now()}`;
+  const packTitle = String(payload.packTitle || `${req.topic}`);
+
+  if (req.skill === 'reading') {
+    const rawPassages = Array.isArray(payload.passages) ? payload.passages : [];
+    const passages: ReadingPassage[] = rawPassages
+      .filter((p: Record<string, unknown>) => p && p.passageJp && Array.isArray(p.options) && p.options.length >= 4)
+      .map((p: Record<string, unknown>, idx: number) => ({
+        id: `${packId}-r-${idx}`,
+        topic: req.topic,
+        packId,
+        titleJp: String(p.titleJp || `短文読解 ${idx + 1}`),
+        titleVi: String(p.titleVi || `Bài đọc hiểu ${idx + 1}`),
+        passageJp: String(p.passageJp),
+        passageVi: String(p.passageVi || ''),
+        questionJp: String(p.questionJp || ''),
+        questionVi: String(p.questionVi || ''),
+        options: [
+          String((p.options as unknown[])[0]),
+          String((p.options as unknown[])[1]),
+          String((p.options as unknown[])[2]),
+          String((p.options as unknown[])[3]),
+        ],
+        correctIndex: Math.min(3, Math.max(0, Number(p.correctIndex ?? 0))) as 0 | 1 | 2 | 3,
+        explanation: String(p.explanation || ''),
+        keyVocab: Array.isArray(p.keyVocab)
+          ? (p.keyVocab as Record<string, unknown>[]).map((kv) => ({
+              term: String(kv.term || ''),
+              reading: String(kv.reading || ''),
+              meaning: String(kv.meaning || ''),
+            }))
+          : [],
+        createdAt: nowIso,
+        source: 'gemini',
+      }));
+
+    return {
+      pack: {
+        id: packId,
+        name: packTitle,
+        skill: 'reading',
+        topic: req.topic,
+        itemCount: passages.length,
+        createdAt: nowIso,
+        source: 'gemini',
+      },
+      items: [],
+      starQuestions: [],
+      passages,
+    };
+  }
+
+  const studySkill = req.skill as StudySkillType;
+  const rawItems = Array.isArray(payload.items) ? payload.items : [];
+  const items: StudyItem[] = rawItems
+    .filter((it: Record<string, unknown>) => it && it.term && it.meaning)
+    .map((it: Record<string, unknown>, idx: number) => ({
+      id: `${packId}-i-${idx}`,
+      skill: studySkill,
+      topic: req.topic,
+      packId,
+      term: String(it.term).trim(),
+      reading: String(it.reading || it.term).trim(),
+      hanViet: String(it.hanViet || '—').trim(),
+      meaning: String(it.meaning).trim(),
+      exampleJp: String(it.exampleJp || '').trim(),
+      exampleReading: it.exampleReading ? String(it.exampleReading).trim() : undefined,
+      exampleVi: String(it.exampleVi || '').trim(),
+      distinctionTip: String(it.distinctionTip || '').trim(),
+      blankSentence: it.blankSentence ? String(it.blankSentence).trim() : undefined,
+      blankAnswer: it.blankAnswer ? String(it.blankAnswer).trim() : undefined,
+      blankDistractors: Array.isArray(it.blankDistractors)
+        ? (it.blankDistractors as unknown[]).map((d) => String(d).trim()).filter(Boolean)
+        : undefined,
+      createdAt: nowIso,
+      source: 'gemini',
+      srs: createInitialSrs(),
+    }));
+
+  const rawStars = Array.isArray(payload.starQuestions) ? payload.starQuestions : [];
+  const starQuestions: StarOrderQuestion[] = rawStars
+    .filter(
+      (sq: Record<string, unknown>) =>
+        sq && Array.isArray(sq.correctSegments) && sq.correctSegments.length === 4
+    )
+    .map((sq: Record<string, unknown>, idx: number) => {
+      const segs = sq.correctSegments as unknown[];
+      return {
+        id: `${packId}-s-${idx}`,
+        topic: req.topic,
+        packId,
+        promptBefore: String(sq.promptBefore || ''),
+        promptAfter: String(sq.promptAfter || '。'),
+        correctSegments: [
+          String(segs[0]),
+          String(segs[1]),
+          String(segs[2]),
+          String(segs[3]),
+        ],
+        starIndex: Math.min(3, Math.max(0, Number(sq.starIndex ?? 2))) as 0 | 1 | 2 | 3,
+        fullSentenceJp: String(sq.fullSentenceJp || ''),
+        translationVi: String(sq.translationVi || ''),
+        explanation: String(sq.explanation || ''),
+        grammarPoint: String(sq.grammarPoint || req.topic),
+        source: 'gemini',
+      };
+    });
+
+  return {
+    pack: {
+      id: packId,
+      name: packTitle,
+      skill: studySkill,
+      topic: req.topic,
+      itemCount: items.length,
+      createdAt: nowIso,
+      source: 'gemini',
+    },
+    items,
+    starQuestions,
+    passages: [],
+  };
+}

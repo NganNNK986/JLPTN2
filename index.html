@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>N2 道場 — Lộ Trình & Luyện Thi JLPT N2</title>
+    <meta
+      name="description"
+      content="Ứng dụng học và ôn thi tiếng Nhật JLPT N2 toàn diện với Flashcard lặp lại ngắt quãng, luyện đề dấu sao ★, đọc hiểu, nhập xuất JSON/CSV và tạo gói bài học bằng Gemini AI."
+    />
+    <meta property="og:title" content="N2 道場 — Lộ Trình & Luyện Thi JLPT N2" />
+    <meta
+      property="og:description"
+      content="Ứng dụng học và ôn thi tiếng Nhật JLPT N2 toàn diện với Flashcard lặp lại ngắt quãng, luyện đề dấu sao ★, đọc hiểu, nhập xuất JSON/CSV và tạo gói bài học bằng Gemini AI."
+    />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Noto+Serif+JP:wght@500;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <script>
+      try {
+        if (localStorage.getItem('jlpt_n2_theme') === 'dark') {
+          document.documentElement.classList.add('dark');
+        }
+      } catch (e) {}
+    </script>
+  </head>
+  <body class="bg-washi text-ink antialiased selection:bg-indigo-jp/15 selection:text-indigo-jp">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

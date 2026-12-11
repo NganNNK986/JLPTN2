@@ -1,0 +1,8 @@
+{
+  "name": "N2 道場 — Lộ Trình & Luyện Thi JLPT N2",
+  "description": "Ứng dụng học và ôn thi tiếng Nhật JLPT N2 toàn diện với Flashcard lặp lại ngắt quãng, luyện đề dấu sao ★, đọc hiểu, nhập xuất JSON/CSV và tạo gói bài học bằng Gemini AI.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
