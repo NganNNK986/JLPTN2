@@ -1,14 +1,16 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   AlertCircle,
   BookOpen,
   CheckCircle2,
   Layers,
   Loader2,
+  Newspaper,
   Sparkles,
   Volume2,
 } from 'lucide-react';
 import {
+  GeneratedSourceExam,
   SKILL_LABELS,
   SkillType,
   StudyItem,
@@ -16,26 +18,43 @@ import {
   TOPIC_PRESETS,
 } from '../types/jlpt';
 import { GeneratePackResult, generateStudyPackFromGemini } from '../utils/geminiClient';
+import { NormalizedSourceExamResult } from '../utils/sourceExam';
 import { speakJapanese } from '../utils/speech';
+import { SourceExamStudio } from './SourceExamStudio';
+
+export type GeneratorTab = 'source_exam' | 'topic_pack';
 
 interface GeneratorViewProps {
   existingItems: StudyItem[];
   packs: StudyPackMeta[];
+  sourceExams: GeneratedSourceExam[];
+  initialTab?: GeneratorTab;
   speechRate: number;
   onSaveGeneratedPack: (result: GeneratePackResult) => {
     addedCount: number;
     skippedCount: number;
   };
+  onSaveSourceExam: (result: NormalizedSourceExamResult) => {
+    addedItems: number;
+    addedStars: number;
+    addedPassages: number;
+  };
+  onPlaySourceExam: (exam: GeneratedSourceExam) => void;
   onStudyPack: (pack: StudyPackMeta) => void;
 }
 
 export function GeneratorView({
   existingItems,
   packs,
+  sourceExams,
+  initialTab = 'source_exam',
   speechRate,
   onSaveGeneratedPack,
+  onSaveSourceExam,
+  onPlaySourceExam,
   onStudyPack,
 }: GeneratorViewProps) {
+  const [activeTab, setActiveTab] = useState<GeneratorTab>(initialTab);
   const [skill, setSkill] = useState<SkillType>('vocab');
   const [topic, setTopic] = useState<string>(TOPIC_PRESETS.vocab[0].label);
   const [count, setCount] = useState<number>(20);
@@ -48,6 +67,10 @@ export function GeneratorView({
     addedCount: number;
     skippedCount: number;
   } | null>(null);
+
+  useEffect(() => {
+    setActiveTab(initialTab);
+  }, [initialTab]);
 
   const handleSkillChange = (nextSkill: SkillType) => {
     setSkill(nextSkill);
@@ -103,16 +126,64 @@ export function GeneratorView({
 
   return (
     <div className="space-y-6">
-      <div className="space-y-1">
-        <h1 className="text-xl sm:text-2xl font-semibold text-ink">
-          Tạo gói bài học JLPT N2 bằng Gemini AI
-        </h1>
-        <p className="text-sm text-ink-muted">
-          Sinh gói 20–30 mục chuẩn cấu trúc JSON (từ gốc, Hiragana, Hán Việt, nghĩa, ví dụ, mẹo phân
-          biệt & câu điền khuyết) và tự động lưu vào localStorage.
-        </p>
+      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
+        <div className="space-y-1">
+          <h1 className="text-xl sm:text-2xl font-semibold text-ink">
+            {activeTab === 'source_exam'
+              ? 'Sinh đề luyện tập N2 từ Bài báo & Đề thi cũ'
+              : 'Tạo gói bài học JLPT N2 theo chủ đề'}
+          </h1>
+          <p className="text-sm text-ink-muted">
+            {activeTab === 'source_exam'
+              ? 'Khai thác trực tiếp báo Nhật (NHK, Nikkei, Asahi) hoặc đề thi JLPT N2 các năm trước để tạo đề thi thử hoàn chỉnh và nạp thẻ SRS.'
+              : 'Sinh gói 20–30 mục chuẩn cấu trúc JSON (từ gốc, Hiragana, Hán Việt, nghĩa, ví dụ, mẹo phân biệt & câu điền khuyết).'}
+          </p>
+        </div>
+
+        <div
+          role="tablist"
+          aria-label="Chọn chế độ tạo bài AI"
+          className="inline-flex items-center p-1 bg-subtle border border-hairline rounded-lg self-start shrink-0"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'source_exam'}
+            onClick={() => setActiveTab('source_exam')}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+              activeTab === 'source_exam'
+                ? 'bg-paper text-ink shadow-xs'
+                : 'text-ink-muted hover:text-ink'
+            }`}
+          >
+            <Newspaper className="w-3.5 h-3.5 text-indigo-jp" />
+            <span>Từ bài báo & Đề cũ</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'topic_pack'}
+            onClick={() => setActiveTab('topic_pack')}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+              activeTab === 'topic_pack'
+                ? 'bg-paper text-ink shadow-xs'
+                : 'text-ink-muted hover:text-ink'
+            }`}
+          >
+            <Sparkles className="w-3.5 h-3.5 text-indigo-jp" />
+            <span>Gói theo chủ đề</span>
+          </button>
+        </div>
       </div>
 
+      {activeTab === 'source_exam' ? (
+        <SourceExamStudio
+          sourceExams={sourceExams}
+          speechRate={speechRate}
+          onSaveSourceExam={onSaveSourceExam}
+          onPlaySourceExam={onPlaySourceExam}
+        />
+      ) : (
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Left: Generator Form */}
         <form
@@ -438,6 +509,7 @@ export function GeneratorView({
           </section>
         </div>
       </div>
+      )}
     </div>
   );
 }

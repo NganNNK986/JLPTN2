@@ -3,6 +3,12 @@ import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import {
+  ALLOWED_SOURCE_FILE_MIMES,
+  MAX_SOURCE_FILE_BYTES,
+  sanitizeCitations,
+  validatePublicArticleUrl,
+} from './src/utils/sourceExam';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -176,6 +182,136 @@ const READING_PACK_SCHEMA = {
   required: ['packTitle', 'passages'],
 };
 
+const SOURCE_EXAM_SCHEMA = {
+  type: Type.OBJECT,
+  properties: {
+    examTitle: {
+      type: Type.STRING,
+      description: 'Tên đề luyện tập JLPT N2 ngắn gọn, rõ nguồn bài báo hoặc đề thi cũ bằng tiếng Việt',
+    },
+    sourceSummaryVi: {
+      type: Type.STRING,
+      description: 'Tóm tắt ngắn 1–2 câu bằng tiếng Việt về nội dung bài báo hoặc dạng bài đề thi cũ được dùng để sinh đề',
+    },
+    items: {
+      type: Type.ARRAY,
+      description: 'Các câu hỏi từ vựng, Kanji, ngữ pháp điền khuyết trích trực tiếp từ tài liệu nguồn',
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          skill: { type: Type.STRING, description: 'Một trong 3 giá trị chính xác: kanji, vocab, grammar' },
+          term: { type: Type.STRING },
+          reading: { type: Type.STRING },
+          hanViet: { type: Type.STRING },
+          meaning: { type: Type.STRING },
+          exampleJp: { type: Type.STRING },
+          exampleReading: { type: Type.STRING },
+          exampleVi: { type: Type.STRING },
+          distinctionTip: { type: Type.STRING },
+          blankSentence: { type: Type.STRING, description: 'Câu điền khuyết có đúng một chỗ trống （　　） lấy ngữ cảnh từ bài báo/đề cũ' },
+          blankAnswer: { type: Type.STRING },
+          blankDistractors: {
+            type: Type.ARRAY,
+            items: { type: Type.STRING },
+            description: 'Đúng 3 phương án nhiễu cùng từ loại ở trình độ N2',
+          },
+        },
+        required: [
+          'skill',
+          'term',
+          'reading',
+          'hanViet',
+          'meaning',
+          'exampleJp',
+          'exampleVi',
+          'distinctionTip',
+          'blankSentence',
+          'blankAnswer',
+          'blankDistractors',
+        ],
+      },
+    },
+    starQuestions: {
+      type: Type.ARRAY,
+      description: 'Câu hỏi sắp xếp dấu sao ★ (JLPT Mondai 8) dựng từ câu và cấu trúc ngữ pháp của bài báo/đề cũ',
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          promptBefore: { type: Type.STRING },
+          promptAfter: { type: Type.STRING },
+          correctSegments: {
+            type: Type.ARRAY,
+            items: { type: Type.STRING },
+            description: 'Đúng 4 mảnh câu theo thứ tự đúng',
+          },
+          starIndex: { type: Type.INTEGER, description: 'Chỉ số ô dấu sao ★ từ 0 đến 3' },
+          fullSentenceJp: { type: Type.STRING },
+          translationVi: { type: Type.STRING },
+          explanation: { type: Type.STRING },
+          grammarPoint: { type: Type.STRING },
+        },
+        required: [
+          'promptBefore',
+          'promptAfter',
+          'correctSegments',
+          'starIndex',
+          'fullSentenceJp',
+          'translationVi',
+          'explanation',
+          'grammarPoint',
+        ],
+      },
+    },
+    passages: {
+      type: Type.ARRAY,
+      description: 'Bài đọc hiểu (Dokkai) biên tập chuẩn JLPT N2 từ nội dung bài báo hoặc đề thi cũ',
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          titleJp: { type: Type.STRING },
+          titleVi: { type: Type.STRING },
+          passageJp: { type: Type.STRING, description: 'Đoạn văn tiếng Nhật chuẩn N2 dài 170–280 ký tự biên tập từ nguồn' },
+          passageVi: { type: Type.STRING },
+          questionJp: { type: Type.STRING },
+          questionVi: { type: Type.STRING },
+          options: {
+            type: Type.ARRAY,
+            items: { type: Type.STRING },
+            description: 'Đúng 4 phương án tiếng Nhật theo phong cách đề thi thật N2',
+          },
+          correctIndex: { type: Type.INTEGER, description: 'Chỉ số đáp án đúng từ 0 đến 3' },
+          explanation: { type: Type.STRING },
+          keyVocab: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                term: { type: Type.STRING },
+                reading: { type: Type.STRING },
+                meaning: { type: Type.STRING },
+              },
+              required: ['term', 'reading', 'meaning'],
+            },
+          },
+        },
+        required: [
+          'titleJp',
+          'titleVi',
+          'passageJp',
+          'passageVi',
+          'questionJp',
+          'questionVi',
+          'options',
+          'correctIndex',
+          'explanation',
+          'keyVocab',
+        ],
+      },
+    },
+  },
+  required: ['examTitle', 'sourceSummaryVi', 'items', 'starQuestions', 'passages'],
+};
+
 const SKILL_PROMPT_LABELS: Record<string, string> = {
   kanji: 'Kanji (Hán tự & Từ ghép Hán tự N2)',
   vocab: 'Từ vựng JLPT N2 (語彙)',
@@ -183,9 +319,61 @@ const SKILL_PROMPT_LABELS: Record<string, string> = {
   reading: 'Đọc hiểu đoạn văn ngắn JLPT N2 (読解 - 短文)',
 };
 
+const SOURCE_FOCUS_CONFIG: Record<
+  string,
+  { label: string; itemCount: number; starCount: number; passageCount: number; instruction: string }
+> = {
+  full_n2: {
+    label: 'Đề tổng hợp N2 (Đọc hiểu + Điền khuyết + Dấu sao ★)',
+    itemCount: 5,
+    starCount: 2,
+    passageCount: 1,
+    instruction:
+      'Phân bổ cân bằng giữa từ vựng/Kanji/ngữ pháp điền khuyết (5 câu), sắp xếp dấu sao ★ Mondai 8 (2 câu), và đọc hiểu chuẩn N2 (1 đoạn văn).',
+  },
+  reading_heavy: {
+    label: 'Trọng tâm Đọc hiểu báo chí & Nghị luận (Dokkai)',
+    itemCount: 4,
+    starCount: 1,
+    passageCount: 2,
+    instruction:
+      'Ưu tiên biên soạn 2 bài đọc hiểu ngắn/trung văn sắc sảo bám sát nội dung bài báo/đề cũ, kèm 4 câu từ vựng bối cảnh và 1 câu dấu sao ★.',
+  },
+  grammar_star: {
+    label: 'Trọng tâm Ngữ pháp & Sắp xếp dấu sao ★ (Mondai 7–8)',
+    itemCount: 5,
+    starCount: 3,
+    passageCount: 1,
+    instruction:
+      'Ưu tiên khai thác mẫu ngữ pháp N2 khó trong bài báo/đề cũ: tạo 5 câu điền khuyết ngữ pháp (skill="grammar"), 3 câu sắp xếp dấu sao ★ (Mondai 8) và 1 bài đọc hiểu.',
+  },
+  vocab_kanji: {
+    label: 'Trọng tâm Từ vựng, Kanji & Cách dùng từ (Mondai 1–6)',
+    itemCount: 7,
+    starCount: 1,
+    passageCount: 1,
+    instruction:
+      'Ưu tiên khai thác từ ghép Hán tự (skill="kanji") và từ vựng/phó từ N2 (skill="vocab") xuất hiện trong nguồn: tạo 7 câu hỏi điền khuyết kèm bẫy đồng nghĩa, 1 câu dấu sao ★ và 1 bài đọc hiểu.',
+  },
+};
+
+function extractGroundingCitations(response: {
+  candidates?: Array<{
+    groundingMetadata?: {
+      groundingChunks?: Array<{ web?: { uri?: string; title?: string } }>;
+    };
+  }>;
+}) {
+  const chunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks ?? [];
+  const raw = chunks
+    .map((c) => (c?.web?.uri ? { title: c.web.title || '', uri: c.web.uri } : null))
+    .filter(Boolean);
+  return sanitizeCitations(raw);
+}
+
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '2mb' }));
+  app.use(express.json({ limit: '8mb' }));
 
   app.get('/api/health', (_req, res) => {
     res.json({
@@ -333,6 +521,252 @@ Yêu cầu chất lượng nghiêm ngặt:
           err instanceof Error
             ? `Không thể sinh gói bài học từ Gemini: ${err.message}`
             : 'Đã xảy ra lỗi không xác định khi gọi Gemini API.',
+      });
+    }
+  });
+
+  app.post('/api/generate-exam-from-source', async (req, res) => {
+    const body = req.body as {
+      sourceType?: string;
+      focus?: string;
+      sourceLabel?: string;
+      query?: string;
+      rawText?: string;
+      sourceUrl?: string;
+      fileDataBase64?: string;
+      fileMimeType?: string;
+      fileName?: string;
+      focusNote?: string;
+    };
+
+    const sourceType = body.sourceType;
+    if (!sourceType || !['search', 'text', 'url', 'file'].includes(sourceType)) {
+      res.status(400).json({
+        error: 'Nguồn tài liệu không hợp lệ. Vui lòng chọn Tìm báo/Đề cũ, Dán văn bản, Link bài báo hoặc Tải tệp.',
+      });
+      return;
+    }
+
+    const focusKey =
+      body.focus && SOURCE_FOCUS_CONFIG[body.focus] ? body.focus : 'full_n2';
+    const focusCfg = SOURCE_FOCUS_CONFIG[focusKey];
+    const focusNote = (body.focusNote ?? '').trim().slice(0, 400);
+
+    const ai = createGeminiClient();
+    if (!ai) {
+      res.status(503).json({
+        error:
+          'Chưa tìm thấy khóa GEMINI_API_KEY trong môi trường máy chủ. Vui lòng cấu hình trong mục Settings > Secrets của AI Studio.',
+      });
+      return;
+    }
+
+    const buildExamSynthesisPrompt = (sourceContext: string, sourceHeading: string) => `Hãy đóng vai chuyên gia khảo thí JLPT N2 biên soạn đề luyện tập thực chiến cho học viên Việt Nam.
+Dựa trực tiếp vào tài liệu nguồn dưới đây (${sourceHeading}), hãy chuyển hóa thành một bộ đề luyện tập JLPT N2 hoàn chỉnh theo đúng cấu trúc:
+- ${focusCfg.instruction}
+- Số lượng mục tiêu: đúng ${focusCfg.itemCount} mục từ vựng/Kanji/ngữ pháp có câu điền khuyết (items), đúng ${focusCfg.starCount} câu sắp xếp dấu sao ★ Mondai 8 (starQuestions), và đúng ${focusCfg.passageCount} bài đọc hiểu chuẩn N2 (passages).${focusNote ? `\n- Ghi chú trọng tâm bổ sung từ người học: ${focusNote}` : ''}
+
+Yêu cầu chất lượng khảo thí nghiêm ngặt:
+1. Bám sát chủ đề, từ vựng, ngữ pháp và lập luận của bài báo hoặc đề thi cũ nguồn; KHÔNG chép nguyên văn vi phạm bản quyền mà biên tập tự nhiên chuẩn văn phong đề thi JLPT N2.
+2. Mọi item trong "items" phải có skill ∈ {"kanji", "vocab", "grammar"}, reading Hiragana chính xác, hanViet viết hoa (hoặc "—"), blankSentence có đúng 1 chỗ trống （　　）, blankAnswer chuẩn xác và đúng 3 blankDistractors N2 dễ gây nhiễu.
+3. Mọi câu trong "starQuestions" phải có đúng 4 mảnh trong correctSegments (ghép lại thành fullSentenceJp hợp lệ ngữ pháp), starIndex ∈ {0,1,2,3}, kèm dịch tiếng Việt và giải thích cấu trúc.
+4. Mọi bài trong "passages" phải dài 170–280 ký tự tiếng Nhật tự nhiên, có đúng 4 đáp án phân loại tốt như đề thật Mondai 10–11, giải thích rõ căn cứ và 4 từ vựng trọng điểm (keyVocab).
+
+=== TÀI LIỆU NGUỒN ===
+${sourceContext}`;
+
+    try {
+      let citations: Array<{ title: string; uri: string }> = [];
+      let synthesisContents:
+        | string
+        | { parts: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }> };
+
+      if (sourceType === 'search') {
+        const query = (body.query ?? '').trim().slice(0, 300);
+        if (!query) {
+          res.status(400).json({ error: 'Vui lòng chọn chủ đề gợi ý hoặc nhập từ khóa bài báo / đề thi cũ cần tìm.' });
+          return;
+        }
+
+        const groundingResp = await withRetry(() =>
+          ai.models.generateContent({
+            model: MODEL_NAME,
+            contents: `Hãy tìm kiếm thông tin thực tế bằng Google Search về chủ đề báo chí Nhật Bản hoặc đề thi cũ JLPT N2 sau: "${query}".
+Tổng hợp lại một bản tư liệu tiếng Nhật dài khoảng 450–650 ký tự gồm:
+1) Tóm tắt nội dung thực tế từ các bài báo/đề thi tìm được bằng tiếng Nhật tự nhiên ở trình độ N2;
+2) 6–8 từ vựng, từ ghép Kanji và cấu trúc ngữ pháp N2 tiêu biểu xuất hiện trong chủ đề đó.
+Viết rõ ràng, chính xác, bám sát nguồn web thực tế.`,
+            config: {
+              tools: [{ googleSearch: {} }],
+              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            },
+          })
+        );
+
+        citations = extractGroundingCitations(groundingResp);
+        const groundedText = (groundingResp.text ?? '').trim();
+        if (!groundedText) {
+          res.status(502).json({
+            error: 'Không tìm được nội dung phù hợp từ nguồn tìm kiếm. Vui lòng thử từ khóa khác.',
+          });
+          return;
+        }
+        synthesisContents = buildExamSynthesisPrompt(
+          groundedText,
+          `Tổng hợp từ tìm kiếm thực tế: "${query}"`
+        );
+      } else if (sourceType === 'url') {
+        const urlCheck = validatePublicArticleUrl(body.sourceUrl ?? '');
+        if (!urlCheck.ok || !urlCheck.normalizedUrl) {
+          res.status(400).json({ error: urlCheck.error || 'Đường link bài báo không hợp lệ.' });
+          return;
+        }
+
+        const safeUrl = urlCheck.normalizedUrl;
+        const urlResp = await withRetry(() =>
+          ai.models.generateContent({
+            model: MODEL_NAME,
+            contents: `Hãy đọc và phân tích nội dung bài báo / tài liệu tiếng Nhật tại đường link sau: ${safeUrl}
+Trích xuất phần nội dung chính bằng tiếng Nhật (khoảng 450–700 ký tự), các lập luận trọng tâm, và liệt kê các từ vựng, Hán tự, mẫu ngữ pháp trình độ JLPT N2 tiêu biểu trong bài.`,
+            config: {
+              tools: [{ urlContext: {} }],
+              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            },
+          })
+        );
+
+        const extractedCitations = extractGroundingCitations(urlResp);
+        citations = sanitizeCitations([
+          ...extractedCitations,
+          { title: (body.sourceLabel ?? '').trim() || new URL(safeUrl).hostname, uri: safeUrl },
+        ]);
+
+        const urlText = (urlResp.text ?? '').trim();
+        if (!urlText) {
+          res.status(422).json({
+            error:
+              'Không thể đọc được nội dung từ đường link này (trang có thể chặn truy cập hoặc yêu cầu đăng nhập). Hãy thử sao chép văn bản bài báo rồi dán vào mục "Dán văn bản".',
+          });
+          return;
+        }
+        synthesisContents = buildExamSynthesisPrompt(urlText, `Bài báo từ URL: ${safeUrl}`);
+      } else if (sourceType === 'text') {
+        const rawText = (body.rawText ?? '').trim();
+        if (rawText.length < 30) {
+          res.status(400).json({
+            error: 'Nội dung bài báo hoặc đề thi cũ quá ngắn (cần tối thiểu 30 ký tự để sinh đề chất lượng).',
+          });
+          return;
+        }
+        if (rawText.length > 25_000) {
+          res.status(400).json({
+            error: 'Văn bản vượt quá giới hạn 25.000 ký tự. Vui lòng rút gọn còn 1–3 đoạn trọng tâm.',
+          });
+          return;
+        }
+        synthesisContents = buildExamSynthesisPrompt(
+          rawText,
+          (body.sourceLabel ?? '').trim() || 'Văn bản bài báo / đề thi cũ do người học cung cấp'
+        );
+      } else {
+        // sourceType === 'file'
+        const mimeType = (body.fileMimeType ?? '').trim();
+        const fileDataBase64 = (body.fileDataBase64 ?? '').trim();
+        const fileName = (body.fileName ?? 'tai-lieu-n2').trim().slice(0, 140);
+
+        if (!(ALLOWED_SOURCE_FILE_MIMES as readonly string[]).includes(mimeType)) {
+          res.status(400).json({
+            error: 'Định dạng tệp chưa hỗ trợ. Chỉ chấp nhận TXT, MD, PDF, PNG, JPG hoặc WEBP.',
+          });
+          return;
+        }
+        if (!fileDataBase64) {
+          res.status(400).json({ error: 'Vui lòng chọn tệp đề thi cũ hoặc ảnh chụp bài báo trước khi sinh đề.' });
+          return;
+        }
+
+        const byteLen = Buffer.byteLength(fileDataBase64, 'base64');
+        if (byteLen <= 0 || byteLen > MAX_SOURCE_FILE_BYTES) {
+          res.status(400).json({
+            error: 'Kích thước tệp không hợp lệ hoặc vượt quá 4 MB.',
+          });
+          return;
+        }
+
+        if (mimeType === 'text/plain' || mimeType === 'text/markdown') {
+          const decodedText = Buffer.from(fileDataBase64, 'base64').toString('utf-8').trim().slice(0, 25_000);
+          if (decodedText.length < 20) {
+            res.status(400).json({ error: 'Nội dung tệp văn bản quá ngắn để tạo đề luyện tập.' });
+            return;
+          }
+          synthesisContents = buildExamSynthesisPrompt(decodedText, `Tệp văn bản: ${fileName}`);
+        } else {
+          synthesisContents = {
+            parts: [
+              {
+                inlineData: {
+                  mimeType,
+                  data: fileDataBase64,
+                },
+              },
+              {
+                text: buildExamSynthesisPrompt(
+                  `Đọc kỹ nội dung tiếng Nhật trong tệp đính kèm (${fileName}) — có thể là ảnh chụp trang báo Nhật, đề thi cũ JLPT N2 hoặc tệp PDF — rồi biên soạn trọn bộ đề luyện tập tương ứng.`,
+                  `Tệp đính kèm: ${fileName}`
+                ),
+              },
+            ],
+          };
+        }
+      }
+
+      const finalResponse = await withRetry(() =>
+        ai.models.generateContent({
+          model: MODEL_NAME,
+          contents: synthesisContents,
+          config: {
+            systemInstruction:
+              'Bạn là chuyên gia khảo thí JLPT N2 cho học viên Việt Nam. Luôn trả về JSON chính xác 100% theo responseSchema, không thêm văn bản ngoài JSON.',
+            responseMimeType: 'application/json',
+            responseSchema: SOURCE_EXAM_SCHEMA,
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          },
+        })
+      );
+
+      const rawJson = (finalResponse.text ?? '').trim();
+      const parsed = JSON.parse(rawJson) as Record<string, unknown>;
+
+      res.json({
+        examTitle: parsed.examTitle || `Đề luyện tập N2 — ${focusCfg.label}`,
+        sourceSummaryVi: parsed.sourceSummaryVi || '',
+        items: Array.isArray(parsed.items) ? parsed.items : [],
+        starQuestions: Array.isArray(parsed.starQuestions) ? parsed.starQuestions : [],
+        passages: Array.isArray(parsed.passages) ? parsed.passages : [],
+        citations,
+      });
+    } catch (err) {
+      console.error('[Gemini /api/generate-exam-from-source error]', err);
+      const status = (err as { status?: number })?.status;
+      if (status === 403 || status === 400) {
+        res.status(status).json({
+          error:
+            'Khóa API Gemini không hợp lệ hoặc bị từ chối quyền truy cập. Vui lòng kiểm tra khóa trong mục Settings > Secrets.',
+        });
+        return;
+      }
+      if (status === 429) {
+        res.status(429).json({
+          error:
+            'Hệ thống Gemini đang vượt hạn mức gọi tạm thời (429). Vui lòng thử lại sau ít phút.',
+        });
+        return;
+      }
+      res.status(500).json({
+        error:
+          err instanceof Error
+            ? `Không thể sinh đề luyện tập từ nguồn tài liệu: ${err.message}`
+            : 'Đã xảy ra lỗi không xác định khi phân tích tài liệu.',
       });
     }
   });

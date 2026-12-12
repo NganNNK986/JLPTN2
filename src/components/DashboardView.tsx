@@ -31,6 +31,7 @@ interface DashboardViewProps {
   onNavigate: (view: AppView) => void;
   onStudyPack: (pack: StudyPackMeta) => void;
   onStartQuizMode: (mode: 'mixed' | 'star_order' | 'reading') => void;
+  onOpenSourceExamStudio: () => void;
 }
 
 export function DashboardView({
@@ -39,6 +40,7 @@ export function DashboardView({
   onNavigate,
   onStudyPack,
   onStartQuizMode,
+  onOpenSourceExamStudio,
 }: DashboardViewProps) {
   const [editingDate, setEditingDate] = useState(false);
   const [draftDate, setDraftDate] = useState(state.examDate);
@@ -463,7 +465,7 @@ export function DashboardView({
               </button>
             </div>
 
-            <div className="py-3.5 last:pb-0 flex items-center justify-between gap-4">
+            <div className="py-3.5 flex items-center justify-between gap-4">
               <div>
                 <p className="text-sm font-medium text-ink">
                   Đọc hiểu đoạn văn ngắn (Dokkai)
@@ -478,6 +480,27 @@ export function DashboardView({
                 className="px-3.5 py-1.5 text-xs font-medium text-indigo-jp bg-subtle hover:bg-surface-hover border border-hairline rounded-md whitespace-nowrap shrink-0 cursor-pointer transition-colors"
               >
                 Đọc bài
+              </button>
+            </div>
+
+            <div className="py-3.5 last:pb-0 flex items-center justify-between gap-4">
+              <div>
+                <p className="text-sm font-medium text-ink">
+                  Sinh đề từ bài báo & Đề thi cũ N2
+                </p>
+                <p className="text-xs text-ink-muted tabular-nums">
+                  {(state.sourceExams?.length ?? 0) > 0
+                    ? `Đã lưu ${state.sourceExams?.length} đề thực chiến từ báo Nhật & đề cũ`
+                    : 'Báo NHK, link bài viết, văn bản hoặc tệp đề cũ JLPT N2'}
+                </p>
+              </div>
+              <button
+                type="button"
+                data-testid="dashboard-source-exam-btn"
+                onClick={onOpenSourceExamStudio}
+                className="px-3.5 py-1.5 text-xs font-medium text-white bg-indigo-jp hover:bg-indigo-jp-hover rounded-md whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+              >
+                Tạo đề
               </button>
             </div>
           </div>

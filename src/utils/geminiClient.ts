@@ -1,12 +1,18 @@
 import {
   ReadingPassage,
   SkillType,
+  SourceExamFocus,
+  SourceExamInputType,
   StarOrderQuestion,
   StudyItem,
   StudyPackMeta,
   StudySkillType,
 } from '../types/jlpt';
 import { createInitialSrs } from './srs';
+import {
+  NormalizedSourceExamResult,
+  normalizeSourceExamPayload,
+} from './sourceExam';
 
 export interface GeneratePackRequest {
   skill: SkillType;
@@ -165,3 +171,47 @@ export async function generateStudyPackFromGemini(
     passages: [],
   };
 }
+
+export interface GenerateSourceExamRequest {
+  sourceType: SourceExamInputType;
+  focus: SourceExamFocus;
+  sourceLabel?: string;
+  query?: string;
+  rawText?: string;
+  sourceUrl?: string;
+  fileDataBase64?: string;
+  fileMimeType?: string;
+  fileName?: string;
+  focusNote?: string;
+}
+
+export async function generateExamFromSource(
+  req: GenerateSourceExamRequest
+): Promise<NormalizedSourceExamResult> {
+  const response = await fetch('/api/generate-exam-from-source', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(req),
+  });
+
+  const payload = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!response.ok) {
+    throw new Error(
+      typeof payload?.error === 'string'
+        ? payload.error
+        : `Máy chủ trả về lỗi (${response.status}). Vui lòng thử lại.`
+    );
+  }
+
+  return normalizeSourceExamPayload(payload, {
+    sourceType: req.sourceType,
+    sourceLabel:
+      req.sourceLabel?.trim() ||
+      req.fileName?.trim() ||
+      req.query?.trim() ||
+      req.sourceUrl?.trim() ||
+      'Bài báo & Đề thi cũ JLPT N2',
+    focus: req.focus,
+  });
+}
+

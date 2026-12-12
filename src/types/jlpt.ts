@@ -103,6 +103,29 @@ export interface DailyReviewLog {
   quizTotal: number;
 }
 
+export type SourceExamInputType = 'search' | 'text' | 'url' | 'file';
+
+export type SourceExamFocus = 'full_n2' | 'reading_heavy' | 'grammar_star' | 'vocab_kanji';
+
+export interface SourceCitation {
+  title: string;
+  uri: string;
+}
+
+export interface GeneratedSourceExam {
+  id: string;
+  title: string;
+  sourceType: SourceExamInputType;
+  sourceLabel: string;
+  sourceSummaryVi: string;
+  focus: SourceExamFocus;
+  citations: SourceCitation[];
+  itemIds: string[];
+  starQuestionIds: string[];
+  readingPassageIds: string[];
+  createdAt: string;
+}
+
 export interface AppState {
   version: number;
   examDate: string; // YYYY-MM-DD
@@ -113,6 +136,7 @@ export interface AppState {
   dailyLogs: DailyReviewLog[];
   speechRate: number;
   loadedDeckSources?: string[];
+  sourceExams?: GeneratedSourceExam[];
 }
 
 export interface N2GoalTargets {

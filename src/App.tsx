@@ -3,9 +3,12 @@ import { Check, Moon, Sun } from 'lucide-react';
 import {
   AppState,
   AppView,
+  GeneratedSourceExam,
   QuizMode,
+  ReadingPassage,
   ReviewRating,
   SrsRecord,
+  StarOrderQuestion,
   StudyItem,
   StudyPackMeta,
   StudySkillType,
@@ -22,11 +25,12 @@ import {
 } from './utils/importExport';
 import { organizeAllStudyPacks } from './utils/packOrganizer';
 import { GeneratePackResult } from './utils/geminiClient';
+import { NormalizedSourceExamResult } from './utils/sourceExam';
 import { Header } from './components/Header';
 import { DashboardView } from './components/DashboardView';
 import { FlashcardView } from './components/FlashcardView';
 import { QuizView } from './components/QuizView';
-import { GeneratorView } from './components/GeneratorView';
+import { GeneratorTab, GeneratorView } from './components/GeneratorView';
 import { LibraryView } from './components/LibraryView';
 
 const THEME_STORAGE_KEY = 'jlpt_n2_theme';
@@ -34,6 +38,8 @@ const THEME_STORAGE_KEY = 'jlpt_n2_theme';
 export default function App() {
   const [state, setState] = useState<AppState>(() => loadAppState());
   const [activeView, setActiveView] = useState<AppView>('dashboard');
+  const [generatorTab, setGeneratorTab] = useState<GeneratorTab>('source_exam');
+  const [activeSourceExamId, setActiveSourceExamId] = useState<string | null>(null);
   const [flashcardPackId, setFlashcardPackId] = useState<string>('all');
   const [quizInitialMode, setQuizInitialMode] = useState<QuizMode>('mixed');
   const [storageWarning, setStorageWarning] = useState<string | null>(null);
@@ -319,6 +325,129 @@ export default function App() {
     return { addedCount, skippedCount };
   };
 
+  const handleSaveSourceExam = (result: NormalizedSourceExamResult) => {
+    const existingItemByKey = new Map<string, StudyItem>();
+    for (const it of state.items) {
+      existingItemByKey.set(buildDedupeKey(it.skill, it.term), it);
+    }
+
+    const freshItems: StudyItem[] = [];
+    const enrichById = new Map<string, Partial<StudyItem>>();
+    const resolvedItemIds: string[] = [];
+
+    for (const item of result.items) {
+      const key = buildDedupeKey(item.skill, item.term);
+      const existing = existingItemByKey.get(key);
+      if (existing) {
+        resolvedItemIds.push(existing.id);
+        if (!existing.blankSentence && item.blankSentence && item.blankAnswer) {
+          enrichById.set(existing.id, {
+            blankSentence: item.blankSentence,
+            blankAnswer: item.blankAnswer,
+            blankDistractors: item.blankDistractors,
+          });
+        }
+      } else {
+        existingItemByKey.set(key, item);
+        freshItems.push(item);
+        resolvedItemIds.push(item.id);
+      }
+    }
+
+    const existingStarBySentence = new Map<string, string>();
+    for (const sq of state.starQuestions) {
+      existingStarBySentence.set(sq.fullSentenceJp.trim(), sq.id);
+    }
+    const freshStars: StarOrderQuestion[] = [];
+    const resolvedStarIds: string[] = [];
+    for (const sq of result.starQuestions) {
+      const key = sq.fullSentenceJp.trim();
+      const existingId = existingStarBySentence.get(key);
+      if (existingId) {
+        resolvedStarIds.push(existingId);
+      } else {
+        existingStarBySentence.set(key, sq.id);
+        freshStars.push(sq);
+        resolvedStarIds.push(sq.id);
+      }
+    }
+
+    const existingPassageByTitle = new Map<string, string>();
+    for (const p of state.readingPassages) {
+      existingPassageByTitle.set(p.titleJp.trim().toLowerCase(), p.id);
+    }
+    const freshPassages: ReadingPassage[] = [];
+    const resolvedPassageIds: string[] = [];
+    for (const p of result.passages) {
+      const key = p.titleJp.trim().toLowerCase();
+      const existingId = existingPassageByTitle.get(key);
+      if (existingId) {
+        resolvedPassageIds.push(existingId);
+      } else {
+        existingPassageByTitle.set(key, p.id);
+        freshPassages.push(p);
+        resolvedPassageIds.push(p.id);
+      }
+    }
+
+    const savedExam: GeneratedSourceExam = {
+      ...result.exam,
+      itemIds: resolvedItemIds,
+      starQuestionIds: resolvedStarIds,
+      readingPassageIds: resolvedPassageIds,
+    };
+
+    const freshCountByPack = new Map<string, number>();
+    for (const it of freshItems) {
+      freshCountByPack.set(it.packId, (freshCountByPack.get(it.packId) ?? 0) + 1);
+    }
+    for (const p of freshPassages) {
+      freshCountByPack.set(p.packId, (freshCountByPack.get(p.packId) ?? 0) + 1);
+    }
+    const freshPacks = result.packs
+      .map((pack) => ({ ...pack, itemCount: freshCountByPack.get(pack.id) ?? 0 }))
+      .filter((pack) => pack.itemCount > 0);
+
+    setState((prev) => {
+      const updatedPrevItems =
+        enrichById.size > 0
+          ? prev.items.map((it) => {
+              const patch = enrichById.get(it.id);
+              return patch ? { ...it, ...patch } : it;
+            })
+          : prev.items;
+      const mergedItems = [...freshItems, ...updatedPrevItems];
+      const mergedPassages = [...freshPassages, ...prev.readingPassages];
+      const mergedPacks = [...freshPacks, ...prev.packs];
+      const organized = organizeAllStudyPacks(mergedItems, mergedPacks, mergedPassages);
+      return {
+        ...prev,
+        items: organized.items,
+        packs: organized.packs,
+        starQuestions: [...freshStars, ...prev.starQuestions],
+        readingPassages: mergedPassages,
+        sourceExams: [savedExam, ...(prev.sourceExams ?? [])].slice(0, 30),
+      };
+    });
+
+    showToast(`Đã sinh đề "${savedExam.title}" và lưu vào kho`);
+    return {
+      addedItems: freshItems.length,
+      addedStars: freshStars.length,
+      addedPassages: freshPassages.length,
+    };
+  };
+
+  const handlePlaySourceExam = (exam: GeneratedSourceExam) => {
+    setActiveSourceExamId(exam.id);
+    setActiveView('quiz');
+  };
+
+  const handleOpenGenerator = (tab: GeneratorTab = 'source_exam') => {
+    setGeneratorTab(tab);
+    setActiveView('generator');
+  };
+
   const handleAddImportedBatch = (
     summary: ImportSummary,
     packName: string,
@@ -409,6 +538,7 @@ export default function App() {
 
   const handleStudyPack = (pack: StudyPackMeta) => {
     if (pack.skill === 'reading') {
+      setActiveSourceExamId(null);
       setQuizInitialMode('reading');
       setActiveView('quiz');
       return;
@@ -418,9 +548,14 @@ export default function App() {
   };
 
   const handleStartQuizMode = (mode: 'mixed' | 'star_order' | 'reading') => {
+    setActiveSourceExamId(null);
     setQuizInitialMode(mode);
     setActiveView('quiz');
   };
+
+  const activeSourceExam = activeSourceExamId
+    ? (state.sourceExams ?? []).find((e) => e.id === activeSourceExamId) ?? null
+    : null;
 
   return (
     <div className="min-h-screen flex flex-col bg-washi text-ink transition-colors duration-200">
@@ -428,6 +563,7 @@ export default function App() {
         activeView={activeView}
         onNavigate={(view) => {
           if (view === 'flashcard') setFlashcardPackId('all');
+          if (view === 'quiz') setActiveSourceExamId(null);
           setActiveView(view);
         }}
         onStartQuickStudy={() => {
@@ -450,9 +586,16 @@ export default function App() {
           <DashboardView
             state={state}
             onUpdateExamDate={handleUpdateExamDate}
-            onNavigate={setActiveView}
+            onNavigate={(view) => {
+              if (view === 'generator') {
+                handleOpenGenerator('topic_pack');
+                return;
+              }
+              setActiveView(view);
+            }}
             onStudyPack={handleStudyPack}
             onStartQuizMode={handleStartQuizMode}
+            onOpenSourceExamStudio={() => handleOpenGenerator('source_exam')}
           />
         )}
 
@@ -465,7 +608,7 @@ export default function App() {
             onChangeSpeechRate={handleChangeSpeechRate}
             onGradeItem={handleGradeItem}
             onRestoreItemSrs={handleRestoreItemSrs}
-            onOpenGenerator={() => setActiveView('generator')}
+            onOpenGenerator={() => handleOpenGenerator('topic_pack')}
           />
         )}
 
@@ -476,9 +619,11 @@ export default function App() {
             starQuestions={state.starQuestions}
             readingPassages={state.readingPassages}
             initialMode={quizInitialMode}
+            activeSourceExam={activeSourceExam}
             speechRate={state.speechRate}
             onRecordQuizResult={handleRecordQuizResult}
-            onOpenGenerator={() => setActiveView('generator')}
+            onClearSourceExam={() => setActiveSourceExamId(null)}
+            onOpenGenerator={() => handleOpenGenerator('source_exam')}
           />
         )}
 
@@ -486,8 +631,12 @@ export default function App() {
           <GeneratorView
             existingItems={state.items}
             packs={state.packs}
+            sourceExams={state.sourceExams ?? []}
+            initialTab={generatorTab}
             speechRate={state.speechRate}
             onSaveGeneratedPack={handleSaveGeneratedPack}
+            onSaveSourceExam={handleSaveSourceExam}
+            onPlaySourceExam={handlePlaySourceExam}
             onStudyPack={handleStudyPack}
           />
         )}

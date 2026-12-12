@@ -2,13 +2,16 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
   CheckCircle2,
+  ExternalLink,
   Languages,
+  Newspaper,
   RotateCcw,
   Star,
   Volume2,
   XCircle,
 } from 'lucide-react';
 import {
+  GeneratedSourceExam,
   QuizMode,
   ReadingPassage,
   SKILL_LABELS,
@@ -21,6 +24,7 @@ import {
   evaluateStarOrderAnswer,
   generateQuizSession,
 } from '../utils/quizEngine';
+import { buildQuestionsFromSourceExam } from '../utils/sourceExam';
 import { speakJapanese, stopJapaneseSpeech } from '../utils/speech';
 import { compareTopicNames } from '../utils/importExport';
 
@@ -30,8 +34,10 @@ interface QuizViewProps {
   starQuestions: StarOrderQuestion[];
   readingPassages: ReadingPassage[];
   initialMode?: QuizMode;
+  activeSourceExam?: GeneratedSourceExam | null;
   speechRate: number;
   onRecordQuizResult: (correct: boolean, readingId?: string) => void;
+  onClearSourceExam?: () => void;
   onOpenGenerator: () => void;
 }
 
@@ -57,8 +63,10 @@ export function QuizView({
   starQuestions,
   readingPassages,
   initialMode = 'mixed',
+  activeSourceExam = null,
   speechRate,
   onRecordQuizResult,
+  onClearSourceExam,
   onOpenGenerator,
 }: QuizViewProps) {
   const [mode, setMode] = useState<QuizMode>(initialMode);
@@ -108,17 +116,20 @@ export function QuizView({
   const supportsPackAndTopicFilter =
     mode === 'mixed' || mode === 'meaning' || mode === 'fill_blank';
 
+  const activeSourceExamId = activeSourceExam?.id ?? null;
+
   useEffect(() => {
     stopJapaneseSpeech();
-    const effectiveItems = supportsPackAndTopicFilter ? scopedItems : items;
-    const qs = generateQuizSession({
-      mode,
-      items: effectiveItems,
-      starQuestions,
-      readingPassages,
-      count: mode === 'reading' ? Math.min(4, readingPassages.length) : 8,
-      topic: supportsPackAndTopicFilter ? topicFilter : 'all',
-    });
+    const qs = activeSourceExam
+      ? buildQuestionsFromSourceExam(activeSourceExam, items, starQuestions, readingPassages)
+      : generateQuizSession({
+          mode,
+          items: supportsPackAndTopicFilter ? scopedItems : items,
+          starQuestions,
+          readingPassages,
+          count: mode === 'reading' ? Math.min(4, readingPassages.length) : 8,
+          topic: supportsPackAndTopicFilter ? topicFilter : 'all',
+        });
     setQuestions(qs);
     setCurrentIdx(0);
     setSelectedOption(null);
@@ -128,7 +139,11 @@ export function QuizView({
     setScore({ correct: 0, total: 0 });
     setMistakes([]);
     setIsFinished(false);
+    // Intentionally keyed by activeSourceExamId and collection lengths so answering a reading
+    // question (which marks completed=true on readingPassages) does not reset the active quiz.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
+    activeSourceExamId,
     mode,
     packFilter,
     topicFilter,
@@ -143,6 +158,9 @@ export function QuizView({
   const currentQuestion = questions[currentIdx];
 
   const handleSelectMode = (nextMode: QuizMode) => {
+    if (activeSourceExam && onClearSourceExam) {
+      onClearSourceExam();
+    }
     setMode(nextMode);
   };
 
@@ -298,21 +316,80 @@ export function QuizView({
     <div className="space-y-6">
       {/* Mode Selector Bar */}
       <div className="bg-paper border border-hairline rounded-xl p-4 sm:p-5 space-y-4">
-        <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h1 className="text-xl font-semibold text-ink">
               Luyện tập Quiz & Thi thử JLPT N2
             </h1>
             <p className="text-xs text-ink-muted mt-0.5">
-              Chọn dạng bài chuyên biệt hoặc làm đề tổng hợp từ kho dữ liệu của bạn
+              Chọn dạng bài chuyên biệt, làm đề tổng hợp hoặc thi trực tiếp từ bài báo & đề cũ
             </p>
           </div>
-          {!isFinished && questions.length > 0 && (
-            <div className="text-xs text-ink-muted font-mono tabular-nums">
-              Câu {currentIdx + 1}/{questions.length} · Đúng {score.correct}/{score.total}
-            </div>
-          )}
+          <div className="flex flex-wrap items-center gap-3">
+            {!isFinished && questions.length > 0 && (
+              <div className="text-xs text-ink-muted font-mono tabular-nums">
+                Câu {currentIdx + 1}/{questions.length} · Đúng {score.correct}/{score.total}
+              </div>
+            )}
+            <button
+              type="button"
+              data-testid="quiz-open-source-generator"
+              onClick={onOpenGenerator}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-indigo-jp bg-subtle hover:bg-surface-hover border border-hairline rounded-lg whitespace-nowrap cursor-pointer transition-colors"
+            >
+              <Newspaper className="w-3.5 h-3.5" />
+              <span>+ Sinh đề từ bài báo / đề cũ</span>
+            </button>
+          </div>
         </div>
+
+        {activeSourceExam && (
+          <div
+            data-testid="active-source-exam-banner"
+            className="bg-subtle border border-indigo-jp/30 rounded-lg p-3.5 sm:p-4 space-y-2.5"
+          >
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="min-w-0 space-y-0.5">
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-indigo-jp">
+                  Đang làm đề sinh từ nguồn thực tế · {activeSourceExam.sourceLabel}
+                </p>
+                <p className="text-sm font-semibold text-ink">{activeSourceExam.title}</p>
+                {activeSourceExam.sourceSummaryVi && (
+                  <p className="text-xs text-ink-muted leading-relaxed">
+                    {activeSourceExam.sourceSummaryVi}
+                  </p>
+                )}
+              </div>
+              {onClearSourceExam && (
+                <button
+                  type="button"
+                  onClick={onClearSourceExam}
+                  className="px-3 py-1.5 text-xs font-medium text-ink bg-paper hover:bg-surface-hover border border-hairline rounded-md whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                >
+                  Quay lại chế độ thường
+                </button>
+              )}
+            </div>
+
+            {activeSourceExam.citations.length > 0 && (
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-2 border-t border-hairline text-xs">
+                <span className="text-ink-muted">Nguồn tham khảo:</span>
+                {activeSourceExam.citations.slice(0, 4).map((cite) => (
+                  <a
+                    key={cite.uri}
+                    href={cite.uri}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-indigo-jp hover:underline max-w-[260px] truncate"
+                  >
+                    <ExternalLink className="w-3 h-3 shrink-0" />
+                    <span className="truncate">{cite.title}</span>
+                  </a>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
 
         <div
           role="tablist"
@@ -320,7 +397,7 @@ export function QuizView({
           className="grid grid-cols-2 sm:grid-cols-5 gap-2"
         >
           {MODE_OPTIONS.map((opt) => {
-            const active = mode === opt.id;
+            const active = !activeSourceExam && mode === opt.id;
             return (
               <button
                 key={opt.id}
@@ -349,7 +426,7 @@ export function QuizView({
           })}
         </div>
 
-        {supportsPackAndTopicFilter && (
+        {!activeSourceExam && supportsPackAndTopicFilter && (
           <div className="pt-3 border-t border-hairline flex flex-wrap items-center justify-between gap-2.5">
             <div className="flex flex-wrap items-center gap-2.5">
               <label className="inline-flex items-center gap-1.5 text-xs text-ink-muted">
@@ -474,14 +551,14 @@ export function QuizView({
               className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-medium text-white bg-indigo-jp hover:bg-indigo-jp-hover rounded-lg cursor-pointer transition-colors"
             >
               <RotateCcw className="w-4 h-4" />
-              <span>Tạo đề luyện tập mới</span>
+              <span>{activeSourceExam ? 'Làm lại đề này' : 'Tạo đề luyện tập mới'}</span>
             </button>
             <button
               type="button"
               onClick={onOpenGenerator}
               className="px-4 py-2.5 text-sm font-medium text-ink bg-subtle hover:bg-surface-hover border border-hairline rounded-lg cursor-pointer transition-colors"
             >
-              Sinh thêm câu hỏi & bài đọc bằng AI
+              Sinh đề mới từ bài báo & đề cũ
             </button>
           </div>
         </section>

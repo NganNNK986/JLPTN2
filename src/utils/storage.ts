@@ -46,6 +46,7 @@ export function loadAppState(): AppState {
       dailyLogs: Array.isArray(parsed.dailyLogs) ? parsed.dailyLogs : [],
       speechRate: typeof parsed.speechRate === 'number' ? parsed.speechRate : 0.95,
       loadedDeckSources: Array.isArray(parsed.loadedDeckSources) ? parsed.loadedDeckSources : [],
+      sourceExams: Array.isArray(parsed.sourceExams) ? parsed.sourceExams : [],
     };
 
     if (organized.changed) {
