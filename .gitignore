@@ -9,3 +9,4 @@ coverage/
 !.env.example
 !backend/.env.example
 !frontend/.env.example
+.dev-outbox/

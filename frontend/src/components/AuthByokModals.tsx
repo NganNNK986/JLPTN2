@@ -7,12 +7,20 @@ import {
   KeyRound,
   Loader2,
   Lock,
+  MailCheck,
   ShieldCheck,
   Trash2,
+  UserPlus,
   WifiOff,
   X,
 } from 'lucide-react';
-import { type AuthUser, loginWithCredentials } from '../utils/authClient';
+import {
+  type AuthUser,
+  changeOwnPassword,
+  loginWithCredentials,
+  requestRegistrationOtp,
+  verifyRegistrationOtp,
+} from '../utils/authClient';
 import { type ByokStatus, deleteByokKey, saveByokKey } from '../utils/geminiClient';
 
 interface LoginModalProps {
@@ -20,6 +28,7 @@ interface LoginModalProps {
   reason?: string | null;
   isOffline?: boolean;
   onClose: () => void;
+  onSwitchToRegister?: () => void;
   onLoginSuccess: (result: { user: AuthUser; sessionCode: string }) => void;
 }
 
@@ -28,6 +37,7 @@ export function LoginModal({
   reason,
   isOffline = false,
   onClose,
+  onSwitchToRegister,
   onLoginSuccess,
 }: LoginModalProps) {
   const [email, setEmail] = useState('');
@@ -65,7 +75,7 @@ export function LoginModal({
       setError(
         err instanceof Error
           ? err.message
-          : 'Không thể kết nối máy chủ đăng nhập. Bạn có thể tiếp tục học ngoại tuyến.'
+          : 'Không thể kết nối máy chủ đăng nhập. Vui lòng thử lại sau.'
       );
     } finally {
       setIsSubmitting(false);
@@ -108,9 +118,7 @@ export function LoginModal({
           {isOffline && (
             <div className="flex items-start gap-2 rounded-lg bg-subtle border border-hairline px-3 py-2.5 text-xs text-ink-muted">
               <WifiOff className="w-4 h-4 shrink-0 mt-0.5" />
-              <span>
-                Máy chủ hiện chưa phản hồi. Dữ liệu học tập vẫn được lưu cục bộ trên trình duyệt.
-              </span>
+              <span>Máy chủ hiện chưa phản hồi. Vui lòng kiểm tra kết nối backend.</span>
             </div>
           )}
 
@@ -135,7 +143,7 @@ export function LoginModal({
               required
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              placeholder="student@jlptn2.local"
+              placeholder="member@jlptn2.local"
               className="w-full rounded-lg border border-hairline bg-washi px-3 py-2 text-sm text-ink placeholder:text-ink-muted/60 focus:outline-2 focus:outline-indigo-jp"
             />
           </div>
@@ -166,10 +174,6 @@ export function LoginModal({
             </div>
           </div>
 
-          <p className="text-[11px] text-ink-muted leading-relaxed">
-            Tài khoản do quản trị viên cấp — hệ thống không mở đăng ký tự do.
-          </p>
-
           <div className="flex flex-col gap-2 pt-1">
             <button
               type="submit"
@@ -180,14 +184,474 @@ export function LoginModal({
               <span>{isSubmitting ? 'Đang đăng nhập...' : 'Đăng nhập'}</span>
             </button>
 
-            <button
-              type="button"
-              onClick={onClose}
-              className="w-full rounded-lg border border-hairline bg-washi hover:bg-surface-hover px-4 py-2 text-xs font-medium text-ink-muted hover:text-ink transition-colors cursor-pointer"
-            >
-              Tiếp tục ngoại tuyến (chỉ lưu cục bộ)
-            </button>
+            {onSwitchToRegister && (
+              <button
+                type="button"
+                onClick={onSwitchToRegister}
+                className="w-full rounded-lg border border-hairline bg-washi hover:bg-surface-hover px-4 py-2 text-xs font-medium text-indigo-jp transition-colors cursor-pointer"
+              >
+                Chưa có tài khoản? Đăng ký chờ duyệt
+              </button>
+            )}
           </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+interface RegisterModalProps {
+  open: boolean;
+  onClose: () => void;
+  onSwitchToLogin: () => void;
+}
+
+export function RegisterModal({ open, onClose, onSwitchToLogin }: RegisterModalProps) {
+  const [step, setStep] = useState<'form' | 'otp' | 'pending'>('form');
+  const [email, setEmail] = useState('');
+  const [fullName, setFullName] = useState('');
+  const [phone, setPhone] = useState('');
+  const [otp, setOtp] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [infoMessage, setInfoMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (open) {
+      setStep('form');
+      setOtp('');
+      setError(null);
+      setInfoMessage(null);
+    }
+  }, [open]);
+
+  if (!open) {
+    return null;
+  }
+
+  const handleRequestOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setIsSubmitting(true);
+    setError(null);
+    setInfoMessage(null);
+    try {
+      const res = await requestRegistrationOtp({ email, fullName, phone });
+      setEmail(res.email);
+      setInfoMessage(res.message);
+      setStep('otp');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Không thể gửi mã OTP.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleVerifyOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setIsSubmitting(true);
+    setError(null);
+    try {
+      const res = await verifyRegistrationOtp({ email, otp });
+      setInfoMessage(res.message);
+      setStep('pending');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Xác thực OTP thất bại.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleResendOtp = async () => {
+    setIsSubmitting(true);
+    setError(null);
+    setInfoMessage(null);
+    try {
+      const res = await requestRegistrationOtp({ email, fullName, phone });
+      setInfoMessage(`Đã gửi lại mã OTP tới ${res.email}.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Không thể gửi lại mã OTP.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="register-modal-title"
+      className="no-print fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4"
+    >
+      <div className="w-full max-w-md rounded-xl bg-paper border border-hairline shadow-xl overflow-hidden">
+        <div className="flex items-center justify-between px-5 py-4 border-b border-hairline">
+          <div className="flex items-center gap-2">
+            <UserPlus className="w-4 h-4 text-indigo-jp" />
+            <h2 id="register-modal-title" className="text-base font-semibold text-ink">
+              Đăng ký tài khoản N2 道場
+            </h2>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Đóng hộp thoại đăng ký"
+            className="p-1.5 rounded-lg text-ink-muted hover:text-ink hover:bg-surface-hover transition-colors cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="p-5 space-y-4">
+          {error && (
+            <div
+              role="alert"
+              className="flex items-start gap-2 rounded-lg bg-hanko/10 border border-hanko/30 px-3 py-2.5 text-xs text-hanko"
+            >
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{error}</span>
+            </div>
+          )}
+
+          {infoMessage && step !== 'pending' && (
+            <div
+              role="status"
+              className="flex items-start gap-2 rounded-lg bg-pine/10 border border-pine/30 px-3 py-2.5 text-xs text-pine"
+            >
+              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{infoMessage}</span>
+            </div>
+          )}
+
+          {step === 'form' && (
+            <form onSubmit={handleRequestOtp} className="space-y-3.5">
+              <p className="text-xs text-ink-muted leading-relaxed">
+                Bước 1/2: Nhập thông tin cá nhân để nhận mã OTP xác thực email. Sau khi xác thực,
+                yêu cầu sẽ được chuyển tới quản trị viên duyệt.
+              </p>
+
+              <div className="space-y-1">
+                <label htmlFor="reg-email" className="block text-xs font-medium text-ink">
+                  Email *
+                </label>
+                <input
+                  id="reg-email"
+                  type="email"
+                  required
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="hocvien@example.com"
+                  className="w-full rounded-lg border border-hairline bg-washi px-3 py-2 text-sm text-ink placeholder:text-ink-muted/60 focus:outline-2 focus:outline-indigo-jp"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label htmlFor="reg-fullname" className="block text-xs font-medium text-ink">
+                  Họ và tên *
+                </label>
+                <input
+                  id="reg-fullname"
+                  type="text"
+                  required
+                  minLength={2}
+                  value={fullName}
+                  onChange={(e) => setFullName(e.target.value)}
+                  placeholder="Nguyễn Văn A"
+                  className="w-full rounded-lg border border-hairline bg-washi px-3 py-2 text-sm text-ink placeholder:text-ink-muted/60 focus:outline-2 focus:outline-indigo-jp"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label htmlFor="reg-phone" className="block text-xs font-medium text-ink">
+                  Số điện thoại (tùy chọn)
+                </label>
+                <input
+                  id="reg-phone"
+                  type="tel"
+                  value={phone}
+                  onChange={(e) => setPhone(e.target.value)}
+                  placeholder="0901234567"
+                  className="w-full rounded-lg border border-hairline bg-washi px-3 py-2 text-sm text-ink placeholder:text-ink-muted/60 focus:outline-2 focus:outline-indigo-jp"
+                />
+              </div>
+
+              <div className="flex flex-col gap-2 pt-1">
+                <button
+                  type="submit"
+                  disabled={isSubmitting}
+                  className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-indigo-jp hover:bg-indigo-jp-hover disabled:opacity-60 px-4 py-2.5 text-sm font-medium text-white transition-colors cursor-pointer"
+                >
+                  {isSubmitting && <Loader2 className="w-4 h-4 animate-spin" />}
+                  <span>{isSubmitting ? 'Đang gửi mã OTP...' : 'Gửi mã OTP xác thực'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={onSwitchToLogin}
+                  className="w-full rounded-lg border border-hairline bg-washi hover:bg-surface-hover px-4 py-2 text-xs font-medium text-ink-muted hover:text-ink transition-colors cursor-pointer"
+                >
+                  Đã có tài khoản? Quay lại đăng nhập
+                </button>
+              </div>
+            </form>
+          )}
+
+          {step === 'otp' && (
+            <form onSubmit={handleVerifyOtp} className="space-y-4">
+              <div className="rounded-lg bg-subtle border border-hairline px-3.5 py-2.5 text-xs text-ink-muted">
+                Bước 2/2: Nhập mã OTP gồm 6 chữ số đã gửi tới{' '}
+                <strong className="text-ink">{email}</strong>.
+              </div>
+
+              <div className="space-y-1.5">
+                <label htmlFor="reg-otp" className="block text-xs font-medium text-ink">
+                  Mã OTP (6 chữ số)
+                </label>
+                <input
+                  id="reg-otp"
+                  type="text"
+                  inputMode="numeric"
+                  pattern="\d{6}"
+                  maxLength={6}
+                  required
+                  value={otp}
+                  onChange={(e) => setOtp(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                  placeholder="123456"
+                  className="w-full rounded-lg border border-hairline bg-washi px-3 py-2.5 text-center font-mono text-lg tracking-[0.35em] text-ink focus:outline-2 focus:outline-indigo-jp"
+                />
+              </div>
+
+              <div className="flex flex-col gap-2">
+                <button
+                  type="submit"
+                  disabled={isSubmitting || otp.length !== 6}
+                  className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-indigo-jp hover:bg-indigo-jp-hover disabled:opacity-60 px-4 py-2.5 text-sm font-medium text-white transition-colors cursor-pointer"
+                >
+                  {isSubmitting && <Loader2 className="w-4 h-4 animate-spin" />}
+                  <span>{isSubmitting ? 'Đang xác thực...' : 'Xác thực OTP & gửi yêu cầu'}</span>
+                </button>
+
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setStep('form')}
+                    className="text-ink-muted hover:text-ink cursor-pointer"
+                  >
+                    ← Đổi thông tin
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isSubmitting}
+                    onClick={() => void handleResendOtp()}
+                    className="text-indigo-jp hover:underline disabled:opacity-50 cursor-pointer"
+                  >
+                    Gửi lại mã OTP
+                  </button>
+                </div>
+              </div>
+            </form>
+          )}
+
+          {step === 'pending' && (
+            <div className="space-y-4 text-center py-2">
+              <div className="w-12 h-12 rounded-full bg-pine/15 text-pine mx-auto flex items-center justify-center">
+                <MailCheck className="w-6 h-6" />
+              </div>
+              <div className="space-y-1.5">
+                <h3 className="text-base font-semibold text-ink">
+                  Yêu cầu đăng ký đang chờ Admin duyệt
+                </h3>
+                <p className="text-xs text-ink-muted leading-relaxed">
+                  Email <strong className="text-ink">{email}</strong> đã được xác thực thành công
+                  (trạng thái <code className="font-mono">pending_admin</code>). Khi quản trị viên
+                  phê duyệt, mật khẩu đăng nhập sẽ được gửi tự động tới email của bạn.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={onSwitchToLogin}
+                className="w-full rounded-lg bg-indigo-jp hover:bg-indigo-jp-hover px-4 py-2.5 text-sm font-medium text-white transition-colors cursor-pointer"
+              >
+                Đến màn hình đăng nhập
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+interface ChangePasswordModalProps {
+  open: boolean;
+  mustChangePassword?: boolean;
+  onClose: () => void;
+  onPasswordChanged: () => void;
+}
+
+export function ChangePasswordModal({
+  open,
+  mustChangePassword = false,
+  onClose,
+  onPasswordChanged,
+}: ChangePasswordModalProps) {
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [successMsg, setSuccessMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (open) {
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmPassword('');
+      setError(null);
+      setSuccessMsg(null);
+    }
+  }, [open]);
+
+  if (!open) {
+    return null;
+  }
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (newPassword.length < 8) {
+      setError('Mật khẩu mới phải có tối thiểu 8 ký tự.');
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setError('Xác nhận mật khẩu mới không khớp.');
+      return;
+    }
+
+    setIsSubmitting(true);
+    setError(null);
+    setSuccessMsg(null);
+    try {
+      const res = await changeOwnPassword(currentPassword, newPassword);
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmPassword('');
+      setSuccessMsg(res.message);
+      onPasswordChanged();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Không thể đổi mật khẩu.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="change-password-title"
+      className="no-print fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4"
+    >
+      <div className="w-full max-w-md rounded-xl bg-paper border border-hairline shadow-xl overflow-hidden">
+        <div className="flex items-center justify-between px-5 py-4 border-b border-hairline">
+          <div className="flex items-center gap-2">
+            <Lock className="w-4 h-4 text-indigo-jp" />
+            <h2 id="change-password-title" className="text-base font-semibold text-ink">
+              Đổi mật khẩu tài khoản
+            </h2>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Đóng hộp thoại đổi mật khẩu"
+            className="p-1.5 rounded-lg text-ink-muted hover:text-ink hover:bg-surface-hover transition-colors cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="p-5 space-y-4">
+          {mustChangePassword && (
+            <div className="flex items-start gap-2 rounded-lg bg-ochre/10 border border-ochre/30 px-3 py-2.5 text-xs text-ochre">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>
+                Bạn đang dùng mật khẩu tạm thời do hệ thống cấp. Khuyến nghị đổi sang mật khẩu cá
+                nhân mới ngay bây giờ.
+              </span>
+            </div>
+          )}
+
+          {error && (
+            <div
+              role="alert"
+              className="flex items-start gap-2 rounded-lg bg-hanko/10 border border-hanko/30 px-3 py-2.5 text-xs text-hanko"
+            >
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{error}</span>
+            </div>
+          )}
+
+          {successMsg && (
+            <div
+              role="status"
+              className="flex items-start gap-2 rounded-lg bg-pine/10 border border-pine/30 px-3 py-2.5 text-xs text-pine"
+            >
+              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{successMsg}</span>
+            </div>
+          )}
+
+          <div className="space-y-1">
+            <label htmlFor="cp-current" className="block text-xs font-medium text-ink">
+              Mật khẩu hiện tại
+            </label>
+            <input
+              id="cp-current"
+              type="password"
+              required
+              autoComplete="current-password"
+              value={currentPassword}
+              onChange={(e) => setCurrentPassword(e.target.value)}
+              className="w-full rounded-lg border border-hairline bg-washi px-3 py-2 text-sm text-ink focus:outline-2 focus:outline-indigo-jp"
+            />
+          </div>
+
+          <div className="space-y-1">
+            <label htmlFor="cp-new" className="block text-xs font-medium text-ink">
+              Mật khẩu mới (tối thiểu 8 ký tự)
+            </label>
+            <input
+              id="cp-new"
+              type="password"
+              required
+              minLength={8}
+              autoComplete="new-password"
+              value={newPassword}
+              onChange={(e) => setNewPassword(e.target.value)}
+              className="w-full rounded-lg border border-hairline bg-washi px-3 py-2 text-sm text-ink focus:outline-2 focus:outline-indigo-jp"
+            />
+          </div>
+
+          <div className="space-y-1">
+            <label htmlFor="cp-confirm" className="block text-xs font-medium text-ink">
+              Nhập lại mật khẩu mới
+            </label>
+            <input
+              id="cp-confirm"
+              type="password"
+              required
+              minLength={8}
+              autoComplete="new-password"
+              value={confirmPassword}
+              onChange={(e) => setConfirmPassword(e.target.value)}
+              className="w-full rounded-lg border border-hairline bg-washi px-3 py-2 text-sm text-ink focus:outline-2 focus:outline-indigo-jp"
+            />
+          </div>
+
+          <button
+            type="submit"
+            disabled={isSubmitting}
+            className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-indigo-jp hover:bg-indigo-jp-hover disabled:opacity-60 px-4 py-2.5 text-sm font-medium text-white transition-colors cursor-pointer"
+          >
+            {isSubmitting && <Loader2 className="w-4 h-4 animate-spin" />}
+            <span>{isSubmitting ? 'Đang cập nhật...' : 'Lưu mật khẩu mới'}</span>
+          </button>
         </form>
       </div>
     </div>
@@ -302,7 +766,8 @@ export function ByokSettingsModal({
           {!user ? (
             <div className="space-y-4">
               <p className="text-sm text-ink-muted">
-                Vui lòng đăng nhập tài khoản để cấu hình khóa Gemini API cá nhân (BYOK) và đồng bộ tiến độ học tập.
+                Vui lòng đăng nhập tài khoản để cấu hình khóa Gemini API cá nhân (BYOK) và đồng bộ
+                tiến độ học tập.
               </p>
               <button
                 type="button"
@@ -314,7 +779,6 @@ export function ByokSettingsModal({
             </div>
           ) : (
             <>
-              {/* Current status summary */}
               <div className="rounded-lg bg-washi border border-hairline p-3.5 space-y-1.5">
                 <div className="flex items-center justify-between gap-2 text-xs">
                   <span className="text-ink-muted">Tài khoản</span>
@@ -394,7 +858,8 @@ export function ByokSettingsModal({
                     </button>
                   </div>
                   <p className="text-[11px] text-ink-muted leading-relaxed">
-                    Khóa được mã hóa AES-256-GCM trên máy chủ và chỉ giải mã tạm thời trong RAM khi bạn tạo đề. Máy chủ không bao giờ gửi lại khóa gốc về trình duyệt.
+                    Khóa được mã hóa AES-256-GCM trên máy chủ và chỉ giải mã tạm thời trong RAM khi
+                    bạn tạo đề. Máy chủ không bao giờ gửi lại khóa gốc về trình duyệt.
                   </p>
                 </div>
 

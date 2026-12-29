@@ -23,8 +23,10 @@ interface FakeUser {
   email: string;
   password_hash: string;
   display_name: string;
-  role: 'admin' | 'user';
+  phone: string | null;
+  role: 'admin' | 'moderator' | 'member';
   status: 'active' | 'disabled';
+  must_change_password: boolean;
   last_login_at: string | null;
   created_at: string;
   updated_at: string;
@@ -84,7 +86,7 @@ class InMemoryDb implements DbQueryable {
       };
     }
 
-    if (sql.startsWith('SELECT id, email, password_hash, display_name, role, status, last_login_at, created_at FROM users WHERE LOWER(email) = $1')) {
+    if (sql.includes('FROM users WHERE LOWER(email) = $1') && sql.includes('password_hash')) {
       const email = String(params[0]).toLowerCase();
       const match = this.users.find((u) => u.email.toLowerCase() === email);
       return {
@@ -93,18 +95,24 @@ class InMemoryDb implements DbQueryable {
       };
     }
 
-    if (sql.startsWith('SELECT id, email, display_name, role, status, last_login_at, created_at FROM users ORDER BY created_at DESC')) {
+    if (sql.includes('FROM users ORDER BY created_at DESC')) {
       const rows = [...this.users].reverse().map(({ password_hash: _ignored, ...safe }) => safe);
       return { rows: rows as T[], rowCount: rows.length };
     }
 
-    if (sql.startsWith('INSERT INTO users (id, email, password_hash, display_name, role, status)')) {
+    if (sql.startsWith('INSERT INTO users (')) {
+      const hasPhone = sql.includes('phone');
       const id = String(params[0]);
       const email = String(params[1]).toLowerCase();
       const password_hash = String(params[2]);
       const display_name = String(params[3]);
-      const role = (params[4] ? String(params[4]) : 'admin') as 'admin' | 'user';
-      const status = (params[5] ? String(params[5]) : 'active') as 'active' | 'disabled';
+      const phone = hasPhone ? ((params[4] as string | null) ?? null) : null;
+      const role = (hasPhone ? params[5] : params[4])
+        ? (String(hasPhone ? params[5] : params[4]) as 'admin' | 'moderator' | 'member')
+        : 'admin';
+      const status = (hasPhone ? params[6] : params[5])
+        ? (String(hasPhone ? params[6] : params[5]) as 'active' | 'disabled')
+        : 'active';
 
       if (this.users.some((u) => u.email.toLowerCase() === email)) {
         if (sql.includes('ON CONFLICT (email) DO NOTHING')) {
@@ -119,8 +127,10 @@ class InMemoryDb implements DbQueryable {
         email,
         password_hash,
         display_name,
+        phone,
         role,
         status,
+        must_change_password: false,
         last_login_at: null,
         created_at: now,
         updated_at: now,
@@ -458,7 +468,7 @@ test('full admin-provisioned auth, RBAC 403, disable/reset, logout, and audit_lo
     });
     assert.equal(meByBearer.status, 200);
 
-    // 5. Admin creates a normal user
+    // 5. Admin creates a normal member
     const createUserRes = await fetch(`${baseUrl}/api/admin/users`, {
       method: 'POST',
       headers: {
@@ -469,12 +479,12 @@ test('full admin-provisioned auth, RBAC 403, disable/reset, logout, and audit_lo
         email: 'student@jlptn2.local',
         password: 'StudentPass123!',
         displayName: 'Student One',
-        role: 'user',
+        role: 'member',
       }),
     });
     assert.equal(createUserRes.status, 201);
     const createdUserBody = (await createUserRes.json()) as { user: { id: string; role: string } };
-    assert.equal(createdUserBody.user.role, 'user');
+    assert.equal(createdUserBody.user.role, 'member');
     assert.ok(db.auditLogs.some((l) => l.action === 'admin.user.create'));
 
     // 6. Normal user logs in, accesses protected user routes, gets 403 on admin routes

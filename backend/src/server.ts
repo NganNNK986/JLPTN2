@@ -14,7 +14,9 @@ import { getClientIp, getUserAgent, writeAuditLog } from './auth/audit';
 import { createAuthMiddleware } from './auth/middleware';
 import { createByokRouter } from './byok/routes';
 import { getByokMasterKey, resolveUserGeminiApiKey } from './byok/service';
+import { createContentRouter } from './content/routes';
 import { createDecksRouter } from './decks/routes';
+import { createDefaultMailer, type Mailer } from './mail/mailer';
 import {
   type DbQueryable,
   getPool,
@@ -901,9 +903,11 @@ export function createApp(options?: {
   getDb?: () => DbQueryable | null;
   geminiClientFactory?: (apiKey: string) => GeminiClientLike;
   decksAssetsDir?: string;
+  mailer?: Mailer;
 }): express.Express {
   const getDb = options?.getDb ?? (() => getPool());
   const geminiClientFactory = options?.geminiClientFactory ?? createDefaultGeminiClient;
+  const mailer = options?.mailer ?? createDefaultMailer();
   const { requireAuth, requireRole } = createAuthMiddleware(getDb);
   const app = express();
   const allowedOrigins = (process.env.CORS_ORIGIN ?? 'http://localhost:5173')
@@ -958,9 +962,10 @@ export function createApp(options?: {
     }
   });
 
-  app.use('/api/auth', createAuthRouter(getDb));
-  app.use('/api/admin', requireAuth, requireRole('admin'), createAdminRouter(getDb));
+  app.use('/api/auth', createAuthRouter(getDb, { mailer }));
+  app.use('/api/admin', requireAuth, requireRole('admin'), createAdminRouter(getDb, { mailer }));
   app.use('/api/byok', requireAuth, createByokRouter(getDb));
+  app.use('/api/content', requireAuth, createContentRouter(getDb, requireRole));
   app.use('/api/decks', requireAuth, createDecksRouter({ assetsDir: options?.decksAssetsDir }));
   app.use('/api/progress', requireAuth, createProgressRouter(getDb));
 

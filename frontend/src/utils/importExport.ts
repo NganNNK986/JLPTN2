@@ -354,6 +354,7 @@ export function parseBySkillDeckPayload(
     packId?: string;
     packPrefix?: string;
     source?: 'starter' | 'import';
+    resetSrs?: boolean;
   } = {}
 ): ImportSummary {
   const defaultSkill = options.defaultSkill ?? 'kanji';
@@ -432,9 +433,11 @@ export function parseBySkillDeckPayload(
         const exampleVi = String(obj.exampleVi ?? obj.exampleTranslation ?? '').trim();
         const distinctionTip = String(obj.distinctionTip ?? obj.tip ?? '').trim();
         const srs = createInitialSrs();
-        const status = mapMemoryStatus(obj.status);
-        if (status !== 'new') {
-          srs.status = status;
+        if (!options.resetSrs) {
+          const status = mapMemoryStatus(obj.status);
+          if (status !== 'new') {
+            srs.status = status;
+          }
         }
 
         addedItems.push({
@@ -506,11 +509,13 @@ export function importFromJsonText(
     defaultSkill?: StudySkillType;
     defaultTopic?: string;
     packId?: string;
+    resetSrs?: boolean;
   } = {}
 ): ImportSummary {
   const defaultSkill = options.defaultSkill ?? 'vocab';
   const defaultTopic = options.defaultTopic ?? 'Bộ thẻ nhập JSON';
   const packId = options.packId ?? `import-json-${Date.now()}`;
+  const resetSrs = options.resetSrs === true;
 
   const parsed = JSON.parse(jsonText);
 
@@ -521,6 +526,7 @@ export function importFromJsonText(
       packId,
       packPrefix: `imp-${Date.now()}`,
       source: 'import',
+      resetSrs,
     });
   }
 
@@ -565,7 +571,9 @@ export function importFromJsonText(
     existingKeys.add(key);
 
     const existingSrs =
-      obj.srs && typeof obj.srs === 'object' ? (obj.srs as StudyItem['srs']) : createInitialSrs();
+      !resetSrs && obj.srs && typeof obj.srs === 'object'
+        ? (obj.srs as StudyItem['srs'])
+        : createInitialSrs();
 
     const rawTopic = String(obj.topic ?? defaultTopic).trim() || defaultTopic;
     const topicResolved =

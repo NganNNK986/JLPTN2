@@ -2,23 +2,53 @@ import { AppState, DailyReviewLog, SkillType, SrsRecord } from '../types/jlpt';
 import { createStarterAppState } from '../data/starterDeck';
 import { apiUrl } from './api';
 import { organizeAllStudyPacks } from './packOrganizer';
+import { createInitialSrs } from './srs';
 
 export const STORAGE_KEY = 'jlpt_n2_dojo_state_v1';
 
-export function loadAppState(): AppState {
+export function getStorageKey(userId?: string): string {
+  return userId ? `${STORAGE_KEY}:${userId}` : STORAGE_KEY;
+}
+
+export function sanitizeUntouchedProgress(state: AppState): { state: AppState; changed: boolean } {
+  if (state.dailyLogs.length > 0) {
+    return { state, changed: false };
+  }
+
+  let changed = false;
+  const cleanedItems = state.items.map((item) => {
+    const isStaleBackupItem =
+      item.srs.status !== 'new' &&
+      (item.srs.lastReviewedAt === '2026-12-10' ||
+        item.id.startsWith('imp-json-1796882947978-'));
+    if (isStaleBackupItem) {
+      changed = true;
+      return { ...item, srs: createInitialSrs() };
+    }
+    return item;
+  });
+
+  if (!changed) {
+    return { state, changed: false };
+  }
+  return { state: { ...state, items: cleanedItems }, changed: true };
+}
+
+export function loadAppState(userId?: string): AppState {
   if (typeof window === 'undefined') {
     const starter = createStarterAppState();
     const org = organizeAllStudyPacks(starter.items, starter.packs, starter.readingPassages);
     return org.changed ? { ...starter, items: org.items, packs: org.packs } : starter;
   }
 
+  const key = getStorageKey(userId);
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
+    const raw = window.localStorage.getItem(key);
     if (!raw) {
       const initial = createStarterAppState();
       const org = organizeAllStudyPacks(initial.items, initial.packs, initial.readingPassages);
       const cleanInitial = org.changed ? { ...initial, items: org.items, packs: org.packs } : initial;
-      saveAppState(cleanInitial);
+      saveAppState(cleanInitial, userId);
       return cleanInitial;
     }
     const parsed = JSON.parse(raw) as Partial<AppState>;
@@ -50,19 +80,20 @@ export function loadAppState(): AppState {
       sourceExams: Array.isArray(parsed.sourceExams) ? parsed.sourceExams : [],
     };
 
-    if (organized.changed) {
-      saveAppState(hydrated);
+    const sanitized = sanitizeUntouchedProgress(hydrated);
+    if (organized.changed || sanitized.changed) {
+      saveAppState(sanitized.state, userId);
     }
-    return hydrated;
+    return sanitized.state;
   } catch {
     return createStarterAppState();
   }
 }
 
-export function saveAppState(state: AppState): { ok: boolean; error?: string } {
+export function saveAppState(state: AppState, userId?: string): { ok: boolean; error?: string } {
   if (typeof window === 'undefined') return { ok: true };
   try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    window.localStorage.setItem(getStorageKey(userId), JSON.stringify(state));
     return { ok: true };
   } catch (err) {
     return {

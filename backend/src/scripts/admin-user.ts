@@ -18,7 +18,7 @@ function getFlag(args: string[], flag: string): string | undefined {
 
 function printUsage(): void {
   console.log(`Usage:
-  npm run admin:user -- create --email <email> --password <password> [--role user|admin] [--name "<name>"]
+  npm run admin:user -- create --email <email> --password <password> [--role member|moderator|admin] [--name "<name>"]
   npm run admin:user -- disable --email <email>
   npm run admin:user -- enable --email <email>
   npm run admin:user -- reset-password --email <email> --password <password>`);
@@ -51,7 +51,7 @@ async function main(): Promise<void> {
   try {
     if (command === 'create') {
       const password = getFlag(args, '--password') ?? '';
-      const roleArg = getFlag(args, '--role') ?? 'user';
+      const roleArg = getFlag(args, '--role') ?? 'member';
       const displayName = (getFlag(args, '--name') ?? '').trim();
 
       if (password.length < 8) {
@@ -59,8 +59,8 @@ async function main(): Promise<void> {
         process.exitCode = 1;
         return;
       }
-      if (roleArg !== 'admin' && roleArg !== 'user') {
-        console.error('[admin:user] --role must be "admin" or "user".');
+      if (roleArg !== 'admin' && roleArg !== 'moderator' && roleArg !== 'member') {
+        console.error('[admin:user] --role must be "member", "moderator", or "admin".');
         process.exitCode = 1;
         return;
       }

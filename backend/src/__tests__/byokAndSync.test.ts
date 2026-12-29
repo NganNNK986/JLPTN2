@@ -24,7 +24,7 @@ interface UserRow {
   email: string;
   password_hash: string;
   display_name: string;
-  role: 'admin' | 'user';
+  role: 'admin' | 'moderator' | 'member';
   status: 'active' | 'disabled';
   last_login_at: string | null;
   created_at: string;
@@ -100,7 +100,7 @@ class FullInMemoryDb implements DbQueryable {
   settings: SettingsRow[] = [];
   auditLogs: AuditRow[] = [];
 
-  async addUser(email: string, password: string, role: 'admin' | 'user' = 'user'): Promise<UserRow> {
+  async addUser(email: string, password: string, role: 'admin' | 'moderator' | 'member' = 'member'): Promise<UserRow> {
     const user: UserRow = {
       id: crypto.randomUUID(),
       email: email.toLowerCase(),
@@ -396,8 +396,8 @@ test('BYOK endpoints, per-user Gemini proxy (with 412 when unconfigured), decks,
   process.env.GEMINI_API_KEY = 'AIzaSySharedSystemKeyShouldNeverBeUsed';
 
   const db = new FullInMemoryDb();
-  await db.addUser('user-a@jlptn2.local', 'PasswordA123!', 'user');
-  await db.addUser('user-b@jlptn2.local', 'PasswordB123!', 'user');
+  await db.addUser('user-a@jlptn2.local', 'PasswordA123!', 'member');
+  await db.addUser('user-b@jlptn2.local', 'PasswordB123!', 'member');
 
   const usedApiKeys: string[] = [];
   const fakeGeminiFactory = (apiKey: string): GeminiClientLike => {

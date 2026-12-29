@@ -31,12 +31,19 @@ import {
 } from '../utils/importExport';
 import { createInitialSrs } from '../utils/srs';
 import { speakJapanese } from '../utils/speech';
+import { type UserRole } from '../utils/authClient';
 import { type WatermarkIdentity } from '../utils/watermark';
 import { WatermarkLayer } from './WatermarkLayer';
 
 interface LibraryViewProps {
   state: AppState;
+  userRole: UserRole;
   watermark?: WatermarkIdentity;
+  onImportSharedJson?: (
+    rawText: string,
+    defaultSkill: StudySkillType,
+    packName: string
+  ) => Promise<{ importedCount: number; skippedInvalid: number } | null>;
   onAddItemsBatch: (summary: ImportSummary, packName: string, defaultSkill: StudySkillType) => void;
   onAddManualItem: (item: StudyItem) => void;
   onUpdateItem: (item: StudyItem) => void;
@@ -60,13 +67,16 @@ function triggerDownload(filename: string, content: string, mimeType: string) {
 
 export function LibraryView({
   state,
+  userRole,
   watermark,
+  onImportSharedJson,
   onAddItemsBatch,
   onAddManualItem,
   onUpdateItem,
   onResetItemSrs,
   onDeleteItem,
 }: LibraryViewProps) {
+  const canIngestJson = userRole === 'moderator' || userRole === 'admin';
   const [search, setSearch] = useState('');
   const [skillFilter, setSkillFilter] = useState<'all' | StudySkillType>('all');
   const [packFilter, setPackFilter] = useState<string>('all');
@@ -171,7 +181,15 @@ export function LibraryView({
     setShowCardModal(true);
   };
 
-  const processImportedText = (rawText: string, filenameHint?: string) => {
+  const processImportedText = async (rawText: string, filenameHint?: string) => {
+    if (!canIngestJson) {
+      setImportFeedback({
+        type: 'error',
+        message: 'Chỉ Moderator hoặc Admin mới có quyền nhập liệu JSON/CSV vào kho.',
+      });
+      return;
+    }
+
     const trimmed = rawText.trim();
     if (!trimmed) {
       setImportFeedback({ type: 'error', message: 'Nội dung tệp rỗng. Vui lòng chọn tệp CSV/JSON hợp lệ.' });
@@ -193,6 +211,7 @@ export function LibraryView({
             {
               defaultSkill: importDefaultSkill,
               defaultTopic: importPackName.trim() || 'Bộ thẻ nhập JSON',
+              resetSrs: true,
             }
           )
         : importFromCsvText(trimmed, state.items, {
@@ -205,7 +224,19 @@ export function LibraryView({
         summary.addedReading.length +
         summary.addedStarQuestions.length;
 
-      if (totalAdded === 0) {
+      let serverNote = '';
+      if (isJson && onImportSharedJson) {
+        const serverRes = await onImportSharedJson(
+          trimmed,
+          importDefaultSkill,
+          importPackName.trim() || filenameHint || 'Kho nội dung Moderator'
+        );
+        if (serverRes) {
+          serverNote = ` · Đã đồng bộ ${serverRes.importedCount} mục lên máy chủ`;
+        }
+      }
+
+      if (totalAdded === 0 && !serverNote) {
         setImportFeedback({
           type: 'error',
           message: `Không có mục mới nào được thêm (trùng lặp: ${summary.skippedDuplicates}, dòng thiếu dữ liệu: ${summary.invalidRows}).`,
@@ -213,18 +244,20 @@ export function LibraryView({
         return;
       }
 
-      onAddItemsBatch(
-        summary,
-        importPackName.trim() || filenameHint || 'Bộ deck N2 nhập ngoài',
-        importDefaultSkill
-      );
+      if (totalAdded > 0) {
+        onAddItemsBatch(
+          summary,
+          importPackName.trim() || filenameHint || 'Bộ deck N2 nhập ngoài',
+          importDefaultSkill
+        );
+      }
       setImportFeedback({
         type: 'success',
         message: `Đã nhập thành công ${summary.addedItems.length} thẻ học${
           summary.addedReading.length > 0 ? `, ${summary.addedReading.length} bài đọc` : ''
         }${
           summary.skippedDuplicates > 0 ? ` (bỏ qua ${summary.skippedDuplicates} mục trùng)` : ''
-        }. Tự động lưu vào localStorage.`,
+        }${serverNote}.`,
       });
       setPasteText('');
       setPage(1);
@@ -244,7 +277,7 @@ export function LibraryView({
     if (!file) return;
     const reader = new FileReader();
     reader.onload = () => {
-      processImportedText(String(reader.result ?? ''), file.name);
+      void processImportedText(String(reader.result ?? ''), file.name);
       if (fileInputRef.current) fileInputRef.current.value = '';
     };
     reader.readAsText(file, 'UTF-8');
@@ -341,17 +374,23 @@ export function LibraryView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => {
-              setShowImportPanel((prev) => !prev);
-              setImportFeedback(null);
-            }}
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-indigo-jp hover:bg-indigo-jp-hover rounded-lg whitespace-nowrap cursor-pointer transition-colors"
-          >
-            <FileUp className="w-3.5 h-3.5" />
-            <span>Nhập JSON / CSV</span>
-          </button>
+          {canIngestJson ? (
+            <button
+              type="button"
+              onClick={() => {
+                setShowImportPanel((prev) => !prev);
+                setImportFeedback(null);
+              }}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-indigo-jp hover:bg-indigo-jp-hover rounded-lg whitespace-nowrap cursor-pointer transition-colors"
+            >
+              <FileUp className="w-3.5 h-3.5" />
+              <span>Nhập JSON / CSV (Moderator)</span>
+            </button>
+          ) : (
+            <span className="inline-flex items-center px-3 py-1.5 text-[11px] font-medium text-ink-muted bg-subtle border border-hairline rounded-lg">
+              Nhập liệu JSON (Từ vựng · Ngữ pháp · Kanji) dành cho Moderator / Admin
+            </span>
+          )}
 
           <button
             type="button"
@@ -371,19 +410,21 @@ export function LibraryView({
             <span>Sao lưu JSON</span>
           </button>
 
-          <button
-            type="button"
-            onClick={openAddModal}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-ink bg-paper hover:bg-surface-hover border border-hairline rounded-lg whitespace-nowrap cursor-pointer transition-colors"
-          >
-            <Plus className="w-3.5 h-3.5 text-indigo-jp" />
-            <span>Thêm thẻ</span>
-          </button>
+          {canIngestJson && (
+            <button
+              type="button"
+              onClick={openAddModal}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-ink bg-paper hover:bg-surface-hover border border-hairline rounded-lg whitespace-nowrap cursor-pointer transition-colors"
+            >
+              <Plus className="w-3.5 h-3.5 text-indigo-jp" />
+              <span>Thêm thẻ</span>
+            </button>
+          )}
         </div>
       </div>
 
-      {/* Collapsible Import JSON / CSV Panel */}
-      {showImportPanel && (
+      {/* Collapsible Import JSON / CSV Panel (Moderator / Admin only) */}
+      {canIngestJson && showImportPanel && (
         <section className="bg-paper border border-hairline rounded-xl p-6 space-y-5">
           <div className="flex items-start justify-between gap-4">
             <div>
@@ -493,7 +534,7 @@ export function LibraryView({
 
               <button
                 type="button"
-                onClick={() => processImportedText(pasteText)}
+                onClick={() => void processImportedText(pasteText)}
                 className="px-4 py-2 text-xs font-medium text-white bg-indigo-jp hover:bg-indigo-jp-hover rounded-lg whitespace-nowrap cursor-pointer transition-colors"
               >
                 Nhập từ vùng dán
@@ -675,22 +716,26 @@ export function LibraryView({
                         >
                           <Volume2 className="w-4 h-4" />
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => openEditModal(item)}
-                          aria-label={`Chỉnh sửa ${item.term}`}
-                          className="p-1.5 text-ink-muted hover:text-indigo-jp rounded hover:bg-surface-hover cursor-pointer transition-colors"
-                        >
-                          <Pencil className="w-4 h-4" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onDeleteItem(item.id)}
-                          aria-label={`Xóa ${item.term}`}
-                          className="p-1.5 text-ink-muted hover:text-hanko rounded hover:bg-hanko/10 cursor-pointer transition-colors"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
+                        {canIngestJson && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => openEditModal(item)}
+                              aria-label={`Chỉnh sửa ${item.term}`}
+                              className="p-1.5 text-ink-muted hover:text-indigo-jp rounded hover:bg-surface-hover cursor-pointer transition-colors"
+                            >
+                              <Pencil className="w-4 h-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onDeleteItem(item.id)}
+                              aria-label={`Xóa ${item.term}`}
+                              className="p-1.5 text-ink-muted hover:text-hanko rounded hover:bg-hanko/10 cursor-pointer transition-colors"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </>
+                        )}
                       </div>
                     </td>
                   </tr>

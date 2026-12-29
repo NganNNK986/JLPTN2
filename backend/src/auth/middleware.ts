@@ -2,15 +2,28 @@ import type { NextFunction, Request, Response } from 'express';
 import { type DbQueryable, sanitizeErrorMessage } from '../db/pool';
 import { hashSessionToken, parseCookies } from './crypto';
 
-export type UserRole = 'admin' | 'user';
+export type AppRole = 'guest' | 'member' | 'moderator' | 'admin';
+export type UserRole = 'member' | 'moderator' | 'admin';
 export type UserStatus = 'active' | 'disabled';
+
+export function normalizeUserRole(raw: unknown): UserRole | null {
+  if (raw === 'admin' || raw === 'moderator' || raw === 'member') {
+    return raw;
+  }
+  if (raw === 'user') {
+    return 'member';
+  }
+  return null;
+}
 
 export interface AuthenticatedUser {
   id: string;
   email: string;
   displayName: string;
+  phone?: string | null;
   role: UserRole;
   status: UserStatus;
+  mustChangePassword?: boolean;
   createdAt: string;
   lastLoginAt: string | null;
 }
@@ -29,8 +42,10 @@ interface SessionUserRow {
   user_id: string;
   email: string;
   display_name: string;
-  role: UserRole;
+  phone?: string | null;
+  role: string;
   status: UserStatus;
+  must_change_password?: boolean;
   created_at: Date | string;
   last_login_at: Date | string | null;
 }
@@ -106,8 +121,10 @@ export function createAuthMiddleware(getDb: () => DbQueryable | null) {
            u.id AS user_id,
            u.email,
            u.display_name,
+           u.phone,
            u.role,
            u.status,
+           u.must_change_password,
            u.created_at,
            u.last_login_at
          FROM sessions s
@@ -130,13 +147,21 @@ export function createAuthMiddleware(getDb: () => DbQueryable | null) {
         return;
       }
 
+      const normalizedRole = normalizeUserRole(row.role);
+      if (!normalizedRole) {
+        res.status(403).json({ error: 'Vai trò tài khoản không hợp lệ.' });
+        return;
+      }
+
       req.sessionId = row.session_id;
       req.user = {
         id: row.user_id,
         email: row.email,
         displayName: row.display_name,
-        role: row.role,
+        phone: row.phone ?? null,
+        role: normalizedRole,
         status: row.status,
+        mustChangePassword: Boolean(row.must_change_password),
         createdAt: toIsoString(row.created_at) ?? new Date().toISOString(),
         lastLoginAt: toIsoString(row.last_login_at),
       };
@@ -153,13 +178,13 @@ export function createAuthMiddleware(getDb: () => DbQueryable | null) {
     }
   };
 
-  const requireRole = (role: UserRole) => {
+  const requireRole = (...allowedRoles: UserRole[]) => {
     return (req: Request, res: Response, next: NextFunction): void => {
       if (!req.user) {
         res.status(401).json({ error: 'Yêu cầu đăng nhập để truy cập tài nguyên này.' });
         return;
       }
-      if (req.user.role !== role) {
+      if (!allowedRoles.includes(req.user.role)) {
         res.status(403).json({ error: 'Bạn không có quyền thực hiện thao tác này.' });
         return;
       }

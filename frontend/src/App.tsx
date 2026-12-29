@@ -37,28 +37,40 @@ import {
 } from './utils/geminiClient';
 import {
   type AuthUser,
+  fetchAccountRequests,
   fetchCurrentSession,
+  fetchSharedContent,
+  getEffectiveRole,
   getOrCreateLocalSessionCode,
+  importContentJson,
   logoutSession,
   notifyUnauthorized,
   subscribeUnauthorized,
 } from './utils/authClient';
+import { createStarterAppState } from './data/starterDeck';
 import { NormalizedSourceExamResult } from './utils/sourceExam';
 import { type WatermarkIdentity } from './utils/watermark';
-import { Header } from './components/Header';
+import { Header, type HeaderView } from './components/Header';
 import { DashboardView } from './components/DashboardView';
+import { GuestLandingView } from './components/GuestLandingView';
+import { AdminPanelView } from './components/AdminPanelView';
 import { FlashcardView } from './components/FlashcardView';
 import { QuizView } from './components/QuizView';
 import { GeneratorTab, GeneratorView } from './components/GeneratorView';
 import { LibraryView } from './components/LibraryView';
 import { WatermarkLayer } from './components/WatermarkLayer';
-import { ByokSettingsModal, LoginModal } from './components/AuthByokModals';
+import {
+  ByokSettingsModal,
+  ChangePasswordModal,
+  LoginModal,
+  RegisterModal,
+} from './components/AuthByokModals';
 
 const THEME_STORAGE_KEY = 'jlpt_n2_theme';
 
 export default function App() {
-  const [state, setState] = useState<AppState>(() => loadAppState());
-  const [activeView, setActiveView] = useState<AppView>('dashboard');
+  const [state, setState] = useState<AppState>(() => createStarterAppState());
+  const [activeView, setActiveView] = useState<HeaderView>('dashboard');
   const [generatorTab, setGeneratorTab] = useState<GeneratorTab>('source_exam');
   const [activeSourceExamId, setActiveSourceExamId] = useState<string | null>(null);
   const [flashcardPackId, setFlashcardPackId] = useState<string>('all');
@@ -74,15 +86,20 @@ export default function App() {
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
-  // Auth, BYOK, offline & watermark session state
+  // Auth, BYOK, RBAC, offline & watermark session state
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
   const [sessionCode, setSessionCode] = useState<string>(() => getOrCreateLocalSessionCode());
   const [isOffline, setIsOffline] = useState(false);
   const [byokStatus, setByokStatus] = useState<ByokStatus | null>(null);
   const [byokLoading, setByokLoading] = useState(false);
   const [showLoginModal, setShowLoginModal] = useState(false);
+  const [showRegisterModal, setShowRegisterModal] = useState(false);
+  const [showChangePasswordModal, setShowChangePasswordModal] = useState(false);
   const [loginReason, setLoginReason] = useState<string | null>(null);
   const [showByokModal, setShowByokModal] = useState(false);
+  const [pendingRequestsCount, setPendingRequestsCount] = useState(0);
+
+  const effectiveRole = getEffectiveRole(authUser);
 
   const showToast = useCallback((message: string) => {
     setToastMessage(message);
@@ -117,22 +134,29 @@ export default function App() {
     setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
   };
 
-  // Auto-save every state mutation to localStorage (offline cache/fallback)
+  // Auto-save every state mutation to per-user localStorage ONLY when authenticated (never for guest)
   useEffect(() => {
-    const res = saveAppState(state);
+    if (!authUser) {
+      return;
+    }
+    const res = saveAppState(state, authUser.id);
     if (!res.ok && res.error) {
       setStorageWarning(res.error);
     } else {
       setStorageWarning(null);
     }
-  }, [state]);
+  }, [authUser, state]);
 
-  // Subscribe to global 401 events to smoothly reopen login while preserving localStorage data
+  // Subscribe to global 401 events to smoothly reopen login and return guest to Home
   useEffect(() => {
     return subscribeUnauthorized((reason) => {
       setAuthUser(null);
       setByokStatus(null);
       setShowByokModal(false);
+      setShowChangePasswordModal(false);
+      setPendingRequestsCount(0);
+      setActiveView('dashboard');
+      setState(createStarterAppState());
       setSessionCode(getOrCreateLocalSessionCode());
       setLoginReason(reason);
       setShowLoginModal(true);
@@ -151,7 +175,52 @@ export default function App() {
     }
   }, []);
 
-  // Non-blocking initial session check + remote progress pull (falls back cleanly to localStorage offline)
+  const hydrateAuthenticatedUserData = useCallback(
+    async (user: AuthUser) => {
+      const localUserState = loadAppState(user.id);
+      setState(localUserState);
+      void refreshByokStatus();
+
+      const [remote, sharedItems] = await Promise.all([
+        fetchRemoteProgress(),
+        fetchSharedContent(),
+      ]);
+
+      setState((prev) => {
+        let next = remote ? mergeRemoteProgressIntoState(prev, remote) : prev;
+        if (sharedItems.length > 0) {
+          const existingKeys = new Set(next.items.map((it) => buildDedupeKey(it.skill, it.term)));
+          const freshShared = sharedItems.filter(
+            (it) => !existingKeys.has(buildDedupeKey(it.skill, it.term))
+          );
+          if (freshShared.length > 0) {
+            const organized = organizeAllStudyPacks(
+              [...freshShared, ...next.items],
+              next.packs,
+              next.readingPassages
+            );
+            next = { ...next, items: organized.items, packs: organized.packs };
+          }
+        }
+        return next;
+      });
+
+      if (user.role === 'admin') {
+        void fetchAccountRequests('pending_admin')
+          .then((reqs) => setPendingRequestsCount(reqs.length))
+          .catch(() => undefined);
+      } else {
+        setPendingRequestsCount(0);
+      }
+
+      if (user.mustChangePassword) {
+        setShowChangePasswordModal(true);
+      }
+    },
+    [refreshByokStatus]
+  );
+
+  // Non-blocking initial session check + remote progress pull
   const hasMountedProgressSyncRef = useRef(false);
   useEffect(() => {
     let cancelled = false;
@@ -161,20 +230,17 @@ export default function App() {
         setAuthUser(session.user);
         setSessionCode(session.sessionCode ?? getOrCreateLocalSessionCode());
         setIsOffline(false);
-        void refreshByokStatus();
-        const remote = await fetchRemoteProgress();
-        if (!cancelled && remote) {
-          setState((prev) => mergeRemoteProgressIntoState(prev, remote));
-        }
+        await hydrateAuthenticatedUserData(session.user);
       } else {
         setAuthUser(null);
         setIsOffline(session.offline);
+        setActiveView('dashboard');
       }
     });
     return () => {
       cancelled = true;
     };
-  }, [refreshByokStatus]);
+  }, [hydrateAuthenticatedUserData]);
 
   // Debounced background push of SRS & analytics to PostgreSQL when logged in (silent offline fallback)
   useEffect(() => {
@@ -207,21 +273,12 @@ export default function App() {
       setSessionCode(result.sessionCode);
       setIsOffline(false);
       setShowLoginModal(false);
+      setShowRegisterModal(false);
       setLoginReason(null);
       showToast(`Đã đăng nhập với tài khoản ${result.user.email}`);
-      void refreshByokStatus();
-      const remote = await fetchRemoteProgress();
-      if (remote) {
-        setState((prev) => {
-          const merged = mergeRemoteProgressIntoState(prev, remote);
-          void pushRemoteProgress(merged);
-          return merged;
-        });
-      } else {
-        void pushRemoteProgress(state);
-      }
+      await hydrateAuthenticatedUserData(result.user);
     },
-    [refreshByokStatus, showToast, state]
+    [hydrateAuthenticatedUserData, showToast]
   );
 
   const handleLogout = useCallback(async () => {
@@ -229,14 +286,17 @@ export default function App() {
     setAuthUser(null);
     setByokStatus(null);
     setShowByokModal(false);
+    setShowChangePasswordModal(false);
+    setPendingRequestsCount(0);
+    setActiveView('dashboard');
+    setState(createStarterAppState());
     setSessionCode(getOrCreateLocalSessionCode());
-    showToast('Đã đăng xuất. Dữ liệu cục bộ vẫn được giữ an toàn.');
+    showToast('Đã đăng xuất.');
   }, [showToast]);
 
-  // Hydrate the built-in JLPT N2 Kanji deck (2,029 entries across Tuần 1 – Tuần 8) once,
-  // preserving existing starter examples and any user SRS progress in localStorage.
+  // Hydrate the built-in JLPT N2 Kanji deck (2,029 entries across Tuần 1 – Tuần 8) once for authenticated users
   useEffect(() => {
-    if (state.loadedDeckSources?.includes(BUILT_IN_DECK_URL)) return;
+    if (!authUser || state.loadedDeckSources?.includes(BUILT_IN_DECK_URL)) return;
 
     let cancelled = false;
     fetch(BUILT_IN_DECK_URL)
@@ -250,6 +310,7 @@ export default function App() {
             defaultTopic: 'Kho Kanji N2',
             packPrefix: 'n2deck',
             source: 'starter',
+            resetSrs: true,
           });
           const existingPackIds = new Set(prev.packs.map((p) => p.id));
           const freshPacks = summary.addedPacks.filter((p) => !existingPackIds.has(p.id));
@@ -273,12 +334,11 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [state.loadedDeckSources]);
+  }, [authUser, state.loadedDeckSources]);
 
-  // Hydrate the reorganized JLPT N2 backup deck (2,766 organized Vocab + 211 Grammar + Kanji) once,
-  // preserving any existing user SRS progress and rich starter entries.
+  // Hydrate the reorganized JLPT N2 backup deck once for authenticated users with resetSrs: true
   useEffect(() => {
-    if (state.loadedDeckSources?.includes(BUILT_IN_BACKUP_URL)) return;
+    if (!authUser || state.loadedDeckSources?.includes(BUILT_IN_BACKUP_URL)) return;
 
     let cancelled = false;
     fetch(BUILT_IN_BACKUP_URL)
@@ -292,7 +352,7 @@ export default function App() {
             prev.items,
             prev.readingPassages,
             prev.starQuestions,
-            { defaultSkill: 'vocab', defaultTopic: 'Kho từ N2' }
+            { defaultSkill: 'vocab', defaultTopic: 'Kho từ N2', resetSrs: true }
           );
           const mergedItems = [...prev.items, ...summary.addedItems];
           const mergedReadings = [...prev.readingPassages, ...summary.addedReading];
@@ -314,7 +374,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [state.loadedDeckSources]);
+  }, [authUser, state.loadedDeckSources]);
 
   const handleUpdateExamDate = (newDate: string) => {
     setState((prev) => ({ ...prev, examDate: newDate }));
@@ -694,8 +754,45 @@ export default function App() {
     ? (state.sourceExams ?? []).find((e) => e.id === activeSourceExamId) ?? null
     : null;
 
+  const handleNavigate = (view: HeaderView) => {
+    if (effectiveRole === 'guest' && view !== 'dashboard') {
+      setLoginReason('Vui lòng đăng nhập tài khoản để mở khóa các chức năng học tập.');
+      setShowLoginModal(true);
+      setActiveView('dashboard');
+      return;
+    }
+    if (view === 'admin' && effectiveRole !== 'admin') {
+      showToast('Bạn không có quyền truy cập khu vực quản trị.');
+      setActiveView('dashboard');
+      return;
+    }
+    if (view === 'flashcard') setFlashcardPackId('all');
+    if (view === 'quiz') setActiveSourceExamId(null);
+    setActiveView(view);
+  };
+
+  const handleImportSharedJson = async (
+    rawText: string,
+    defaultSkill: StudySkillType,
+    packName: string
+  ) => {
+    if (!authUser || (authUser.role !== 'moderator' && authUser.role !== 'admin')) {
+      return null;
+    }
+    try {
+      const parsed = JSON.parse(rawText) as unknown;
+      const bodyPayload = Array.isArray(parsed)
+        ? { defaultSkill, defaultTopic: packName, items: parsed }
+        : { ...(parsed as Record<string, unknown>), defaultSkill, defaultTopic: packName };
+      const res = await importContentJson(bodyPayload);
+      return { importedCount: res.importedCount, skippedInvalid: res.skippedInvalid };
+    } catch {
+      return null;
+    }
+  };
+
   const watermarkIdentity: WatermarkIdentity = {
-    userIdentity: authUser ? `${authUser.email} (${authUser.role})` : 'OFFLINE-GUEST',
+    userIdentity: authUser ? `${authUser.email} (${authUser.role})` : 'GUEST-PREVIEW',
     sessionCode,
   };
 
@@ -704,21 +801,21 @@ export default function App() {
       <WatermarkLayer watermark={watermarkIdentity} scopeLabel="PRINT" printGlobal />
       <Header
         activeView={activeView}
+        effectiveRole={effectiveRole}
         authUser={authUser}
         byokConfigured={Boolean(byokStatus?.configured)}
         isOffline={isOffline}
-        onNavigate={(view) => {
-          if (view === 'flashcard') setFlashcardPackId('all');
-          if (view === 'quiz') setActiveSourceExamId(null);
-          setActiveView(view);
-        }}
-        onStartQuickStudy={() => {
-          setFlashcardPackId('all');
-          setActiveView('flashcard');
-        }}
+        pendingRequestsCount={pendingRequestsCount}
+        onNavigate={handleNavigate}
+        onStartQuickStudy={() => handleNavigate('flashcard')}
         onOpenLogin={() => {
           setLoginReason(null);
+          setShowRegisterModal(false);
           setShowLoginModal(true);
+        }}
+        onOpenRegister={() => {
+          setShowLoginModal(false);
+          setShowRegisterModal(true);
         }}
         onOpenByok={() => {
           setShowByokModal(true);
@@ -726,6 +823,7 @@ export default function App() {
             void refreshByokStatus();
           }
         }}
+        onOpenChangePassword={() => setShowChangePasswordModal(true)}
         onLogout={() => void handleLogout()}
       />
 
@@ -739,88 +837,116 @@ export default function App() {
       )}
 
       <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-8">
-        {activeView === 'dashboard' && (
-          <DashboardView
-            state={state}
+        {effectiveRole === 'guest' ? (
+          <GuestLandingView
             watermark={watermarkIdentity}
-            onUpdateExamDate={handleUpdateExamDate}
-            onNavigate={(view) => {
-              if (view === 'generator') {
-                handleOpenGenerator('topic_pack');
-                return;
-              }
-              setActiveView(view);
+            onOpenLogin={() => {
+              setLoginReason(null);
+              setShowRegisterModal(false);
+              setShowLoginModal(true);
             }}
-            onStudyPack={handleStudyPack}
-            onStartQuizMode={handleStartQuizMode}
-            onOpenSourceExamStudio={() => handleOpenGenerator('source_exam')}
-          />
-        )}
-
-        {activeView === 'flashcard' && (
-          <FlashcardView
-            items={state.items}
-            packs={state.packs}
-            initialPackId={flashcardPackId}
-            speechRate={state.speechRate}
-            watermark={watermarkIdentity}
-            onChangeSpeechRate={handleChangeSpeechRate}
-            onGradeItem={handleGradeItem}
-            onRestoreItemSrs={handleRestoreItemSrs}
-            onOpenGenerator={() => handleOpenGenerator('topic_pack')}
-          />
-        )}
-
-        {activeView === 'quiz' && (
-          <QuizView
-            items={state.items}
-            packs={state.packs}
-            starQuestions={state.starQuestions}
-            readingPassages={state.readingPassages}
-            initialMode={quizInitialMode}
-            activeSourceExam={activeSourceExam}
-            speechRate={state.speechRate}
-            watermark={watermarkIdentity}
-            onRecordQuizResult={handleRecordQuizResult}
-            onClearSourceExam={() => setActiveSourceExamId(null)}
-            onOpenGenerator={() => handleOpenGenerator('source_exam')}
-          />
-        )}
-
-        {activeView === 'generator' && (
-          <GeneratorView
-            existingItems={state.items}
-            packs={state.packs}
-            sourceExams={state.sourceExams ?? []}
-            initialTab={generatorTab}
-            speechRate={state.speechRate}
-            watermark={watermarkIdentity}
-            onOpenByokSettings={() => {
-              if (!authUser) {
-                setLoginReason('Vui lòng đăng nhập để cấu hình khóa Gemini BYOK cá nhân.');
-                setShowLoginModal(true);
-                return;
-              }
-              setShowByokModal(true);
-              void refreshByokStatus();
+            onOpenRegister={() => {
+              setShowLoginModal(false);
+              setShowRegisterModal(true);
             }}
-            onSaveGeneratedPack={handleSaveGeneratedPack}
-            onSaveSourceExam={handleSaveSourceExam}
-            onPlaySourceExam={handlePlaySourceExam}
-            onStudyPack={handleStudyPack}
           />
-        )}
+        ) : (
+          <>
+            {activeView === 'dashboard' && (
+              <DashboardView
+                state={state}
+                watermark={watermarkIdentity}
+                onUpdateExamDate={handleUpdateExamDate}
+                onNavigate={(view) => {
+                  if (view === 'generator') {
+                    handleOpenGenerator('topic_pack');
+                    return;
+                  }
+                  handleNavigate(view);
+                }}
+                onStudyPack={handleStudyPack}
+                onStartQuizMode={handleStartQuizMode}
+                onOpenSourceExamStudio={() => handleOpenGenerator('source_exam')}
+              />
+            )}
 
-        {activeView === 'library' && (
-          <LibraryView
-            state={state}
-            watermark={watermarkIdentity}
-            onAddItemsBatch={handleAddImportedBatch}
-            onAddManualItem={handleAddManualItem}
-            onUpdateItem={handleUpdateItem}
-            onResetItemSrs={handleResetItemSrs}
-            onDeleteItem={handleDeleteItem}
-          />
+            {activeView === 'flashcard' && (
+              <FlashcardView
+                items={state.items}
+                packs={state.packs}
+                initialPackId={flashcardPackId}
+                speechRate={state.speechRate}
+                watermark={watermarkIdentity}
+                onChangeSpeechRate={handleChangeSpeechRate}
+                onGradeItem={handleGradeItem}
+                onRestoreItemSrs={handleRestoreItemSrs}
+                onOpenGenerator={() => handleOpenGenerator('topic_pack')}
+              />
+            )}
+
+            {activeView === 'quiz' && (
+              <QuizView
+                items={state.items}
+                packs={state.packs}
+                starQuestions={state.starQuestions}
+                readingPassages={state.readingPassages}
+                initialMode={quizInitialMode}
+                activeSourceExam={activeSourceExam}
+                speechRate={state.speechRate}
+                watermark={watermarkIdentity}
+                onRecordQuizResult={handleRecordQuizResult}
+                onClearSourceExam={() => setActiveSourceExamId(null)}
+                onOpenGenerator={() => handleOpenGenerator('source_exam')}
+              />
+            )}
+
+            {activeView === 'generator' && (
+              <GeneratorView
+                existingItems={state.items}
+                packs={state.packs}
+                sourceExams={state.sourceExams ?? []}
+                initialTab={generatorTab}
+                speechRate={state.speechRate}
+                watermark={watermarkIdentity}
+                onOpenByokSettings={() => {
+                  if (!authUser) {
+                    setLoginReason('Vui lòng đăng nhập để cấu hình khóa Gemini BYOK cá nhân.');
+                    setShowLoginModal(true);
+                    return;
+                  }
+                  setShowByokModal(true);
+                  void refreshByokStatus();
+                }}
+                onSaveGeneratedPack={handleSaveGeneratedPack}
+                onSaveSourceExam={handleSaveSourceExam}
+                onPlaySourceExam={handlePlaySourceExam}
+                onStudyPack={handleStudyPack}
+              />
+            )}
+
+            {activeView === 'library' && authUser && (
+              <LibraryView
+                state={state}
+                userRole={authUser.role}
+                watermark={watermarkIdentity}
+                onImportSharedJson={handleImportSharedJson}
+                onAddItemsBatch={handleAddImportedBatch}
+                onAddManualItem={handleAddManualItem}
+                onUpdateItem={handleUpdateItem}
+                onResetItemSrs={handleResetItemSrs}
+                onDeleteItem={handleDeleteItem}
+              />
+            )}
+
+            {activeView === 'admin' && authUser?.role === 'admin' && (
+              <AdminPanelView
+                currentUser={authUser}
+                watermark={watermarkIdentity}
+                onPendingCountChange={setPendingRequestsCount}
+                onShowToast={showToast}
+              />
+            )}
+          </>
         )}
       </main>
 
@@ -832,7 +958,30 @@ export default function App() {
           setShowLoginModal(false);
           setLoginReason(null);
         }}
+        onSwitchToRegister={() => {
+          setShowLoginModal(false);
+          setShowRegisterModal(true);
+        }}
         onLoginSuccess={(result) => void handleLoginSuccess(result)}
+      />
+
+      <RegisterModal
+        open={showRegisterModal}
+        onClose={() => setShowRegisterModal(false)}
+        onSwitchToLogin={() => {
+          setShowRegisterModal(false);
+          setShowLoginModal(true);
+        }}
+      />
+
+      <ChangePasswordModal
+        open={showChangePasswordModal}
+        mustChangePassword={Boolean(authUser?.mustChangePassword)}
+        onClose={() => setShowChangePasswordModal(false)}
+        onPasswordChanged={() => {
+          setAuthUser((prev) => (prev ? { ...prev, mustChangePassword: false } : prev));
+          showToast('Đã cập nhật mật khẩu mới thành công.');
+        }}
       />
 
       <ByokSettingsModal
