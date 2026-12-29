@@ -9,6 +9,19 @@ import {
   sanitizeCitations,
   validatePublicArticleUrl,
 } from './src/utils/sourceExam';
+import { createAdminRouter, createAuthRouter } from './server/auth/routes';
+import { getClientIp, getUserAgent, writeAuditLog } from './server/auth/audit';
+import { createAuthMiddleware } from './server/auth/middleware';
+import { createByokRouter } from './server/byok/routes';
+import { getByokMasterKey, resolveUserGeminiApiKey } from './server/byok/service';
+import { createDecksRouter } from './server/decks/routes';
+import {
+  type DbQueryable,
+  getPool,
+  pingDatabase,
+  sanitizeErrorMessage,
+} from './server/db/pool';
+import { createProgressRouter } from './server/progress/routes';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -16,11 +29,20 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT || 3000);
 const MODEL_NAME = 'gemini-4-hydrogen';
 
-function createGeminiClient() {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
-    return null;
-  }
+export interface GeminiClientLike {
+  models: {
+    generateContent: (params: Record<string, unknown>) => Promise<{
+      text?: string;
+      candidates?: Array<{
+        groundingMetadata?: {
+          groundingChunks?: Array<{ web?: { uri?: string; title?: string } }>;
+        };
+      }>;
+    }>;
+  };
+}
+
+function createDefaultGeminiClient(apiKey: string): GeminiClientLike {
   return new GoogleGenAI({
     apiKey,
     httpOptions: {
@@ -28,7 +50,67 @@ function createGeminiClient() {
         'User-Agent': 'aistudio-build',
       },
     },
-  });
+  }) as unknown as GeminiClientLike;
+}
+
+async function resolveUserGeminiClient(
+  req: express.Request,
+  res: express.Response,
+  db: DbQueryable | null,
+  geminiClientFactory: (apiKey: string) => GeminiClientLike,
+  auditContext: Record<string, unknown>
+): Promise<GeminiClientLike | null> {
+  if (!db) {
+    res.status(503).json({ error: 'Cơ sở dữ liệu tạm thời không khả dụng.' });
+    return null;
+  }
+
+  const resolved = await resolveUserGeminiApiKey(db, req.user!.id, getByokMasterKey());
+  if (!resolved.ok) {
+    if (resolved.code === 'BYOK_NOT_CONFIGURED') {
+      await writeAuditLog(db, {
+        actorUserId: req.user!.id,
+        targetUserId: req.user!.id,
+        action: 'gemini.generate',
+        outcome: 'failure',
+        ipAddress: getClientIp(req),
+        userAgent: getUserAgent(req),
+        metadata: { ...auditContext, reason: 'byok_not_configured' },
+      });
+      res.status(412).json({
+        error:
+          'Bạn chưa cấu hình khóa Gemini BYOK cá nhân. Vui lòng nhập API key trong mục Cài đặt BYOK trước khi sử dụng tính năng AI.',
+        code: 'BYOK_KEY_REQUIRED',
+      });
+      return null;
+    }
+
+    if (resolved.code === 'BYOK_ENCRYPTION_UNAVAILABLE') {
+      res.status(503).json({
+        error: 'Máy chủ chưa cấu hình BYOK_ENCRYPTION_KEY hợp lệ.',
+        code: 'BYOK_ENCRYPTION_UNAVAILABLE',
+      });
+      return null;
+    }
+
+    await writeAuditLog(db, {
+      actorUserId: req.user!.id,
+      targetUserId: req.user!.id,
+      action: 'gemini.generate',
+      outcome: 'failure',
+      ipAddress: getClientIp(req),
+      userAgent: getUserAgent(req),
+      metadata: { ...auditContext, reason: 'byok_decrypt_failed' },
+    });
+    res.status(422).json({
+      error:
+        'Không thể giải mã khóa Gemini BYOK hiện tại. Vui lòng cập nhật lại API key của bạn.',
+      code: 'BYOK_DECRYPT_FAILED',
+    });
+    return null;
+  }
+
+  return geminiClientFactory(resolved.apiKey);
 }
 
 async function withRetry<T>(fn: () => Promise<T>, maxRetries = 2): Promise<T> {
@@ -371,19 +453,13 @@ function extractGroundingCitations(response: {
   return sanitizeCitations(raw);
 }
 
-async function startServer() {
-  const app = express();
-  app.use(express.json({ limit: '8mb' }));
-
-  app.get('/api/health', (_req, res) => {
-    res.json({
-      ok: true,
-      hasGeminiKey: Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY'),
-    });
-  });
-
-  app.post('/api/generate-pack', async (req, res) => {
-    const body = req.body as {
+async function handleGeneratePack(
+  req: express.Request,
+  res: express.Response,
+  db: DbQueryable | null,
+  geminiClientFactory: (apiKey: string) => GeminiClientLike
+): Promise<void> {
+    const body = (req.body ?? {}) as {
       skill?: string;
       topic?: string;
       count?: number;
@@ -406,12 +482,11 @@ async function startServer() {
       return;
     }
 
-    const ai = createGeminiClient();
+    const ai = await resolveUserGeminiClient(req, res, db, geminiClientFactory, {
+      mode: 'pack',
+      skill,
+    });
     if (!ai) {
-      res.status(503).json({
-        error:
-          'Chưa tìm thấy khóa GEMINI_API_KEY trong môi trường máy chủ. Vui lòng cấu hình trong mục Settings > Secrets của AI Studio.',
-      });
       return;
     }
 
@@ -454,6 +529,15 @@ Yêu cầu chất lượng nghiêm ngặt:
 
         const rawText = (response.text ?? '').trim();
         const data = JSON.parse(rawText);
+        await writeAuditLog(db, {
+          actorUserId: req.user!.id,
+          targetUserId: req.user!.id,
+          action: 'gemini.generate',
+          outcome: 'success',
+          ipAddress: getClientIp(req),
+          userAgent: getUserAgent(req),
+          metadata: { mode: 'pack', skill: 'reading', count: targetCount },
+        });
         res.json({
           skill: 'reading',
           packTitle: data.packTitle || `Đọc hiểu N2: ${topic}`,
@@ -493,6 +577,15 @@ Yêu cầu chất lượng nghiêm ngặt:
 
       const rawText = (response.text ?? '').trim();
       const data = JSON.parse(rawText);
+      await writeAuditLog(db, {
+        actorUserId: req.user!.id,
+        targetUserId: req.user!.id,
+        action: 'gemini.generate',
+        outcome: 'success',
+        ipAddress: getClientIp(req),
+        userAgent: getUserAgent(req),
+        metadata: { mode: 'pack', skill, count: targetCount },
+      });
       res.json({
         skill,
         packTitle: data.packTitle || `${SKILL_PROMPT_LABELS[skill]} — ${topic}`,
@@ -500,33 +593,47 @@ Yêu cầu chất lượng nghiêm ngặt:
         starQuestions: Array.isArray(data.starQuestions) ? data.starQuestions : [],
       });
     } catch (err) {
-      console.error('[Gemini /api/generate-pack error]', err);
+      console.error('[Gemini /api/gemini/generate pack error]', sanitizeErrorMessage(err));
       const status = (err as { status?: number })?.status;
+      await writeAuditLog(db, {
+        actorUserId: req.user!.id,
+        targetUserId: req.user!.id,
+        action: 'gemini.generate',
+        outcome: 'failure',
+        ipAddress: getClientIp(req),
+        userAgent: getUserAgent(req),
+        metadata: { mode: 'pack', skill, status: status ?? 500 },
+      });
       if (status === 403 || status === 400) {
         res.status(status).json({
           error:
-            'Khóa API Gemini không hợp lệ hoặc bị từ chối quyền truy cập. Vui lòng kiểm tra khóa trong mục Settings > Secrets.',
+            'Khóa API Gemini BYOK của bạn không hợp lệ hoặc bị từ chối quyền truy cập. Vui lòng kiểm tra lại khóa trong phần Cài đặt BYOK.',
         });
         return;
       }
       if (status === 429) {
         res.status(429).json({
           error:
-            'Hệ thống Gemini đang vượt hạn mức gọi tạm thời (429). Vui lòng thử lại sau ít phút hoặc chọn khóa API có hạn mức cao hơn trong Settings > Secrets.',
+            'Khóa API Gemini của bạn đang vượt hạn mức gọi tạm thời (429). Vui lòng thử lại sau ít phút.',
         });
         return;
       }
       res.status(500).json({
         error:
           err instanceof Error
-            ? `Không thể sinh gói bài học từ Gemini: ${err.message}`
+            ? `Không thể sinh gói bài học từ Gemini: ${sanitizeErrorMessage(err)}`
             : 'Đã xảy ra lỗi không xác định khi gọi Gemini API.',
       });
     }
-  });
+}
 
-  app.post('/api/generate-exam-from-source', async (req, res) => {
-    const body = req.body as {
+async function handleGenerateExamFromSource(
+  req: express.Request,
+  res: express.Response,
+  db: DbQueryable | null,
+  geminiClientFactory: (apiKey: string) => GeminiClientLike
+): Promise<void> {
+    const body = (req.body ?? {}) as {
       sourceType?: string;
       focus?: string;
       sourceLabel?: string;
@@ -552,12 +659,12 @@ Yêu cầu chất lượng nghiêm ngặt:
     const focusCfg = SOURCE_FOCUS_CONFIG[focusKey];
     const focusNote = (body.focusNote ?? '').trim().slice(0, 400);
 
-    const ai = createGeminiClient();
+    const ai = await resolveUserGeminiClient(req, res, db, geminiClientFactory, {
+      mode: 'source_exam',
+      sourceType,
+      focus: focusKey,
+    });
     if (!ai) {
-      res.status(503).json({
-        error:
-          'Chưa tìm thấy khóa GEMINI_API_KEY trong môi trường máy chủ. Vui lòng cấu hình trong mục Settings > Secrets của AI Studio.',
-      });
       return;
     }
 
@@ -737,6 +844,16 @@ Trích xuất phần nội dung chính bằng tiếng Nhật (khoảng 450–700
       const rawJson = (finalResponse.text ?? '').trim();
       const parsed = JSON.parse(rawJson) as Record<string, unknown>;
 
+      await writeAuditLog(db, {
+        actorUserId: req.user!.id,
+        targetUserId: req.user!.id,
+        action: 'gemini.generate',
+        outcome: 'success',
+        ipAddress: getClientIp(req),
+        userAgent: getUserAgent(req),
+        metadata: { mode: 'source_exam', sourceType, focus: focusKey },
+      });
+
       res.json({
         examTitle: parsed.examTitle || `Đề luyện tập N2 — ${focusCfg.label}`,
         sourceSummaryVi: parsed.sourceSummaryVi || '',
@@ -746,30 +863,163 @@ Trích xuất phần nội dung chính bằng tiếng Nhật (khoảng 450–700
         citations,
       });
     } catch (err) {
-      console.error('[Gemini /api/generate-exam-from-source error]', err);
+      console.error('[Gemini /api/gemini/generate source_exam error]', sanitizeErrorMessage(err));
       const status = (err as { status?: number })?.status;
+      await writeAuditLog(db, {
+        actorUserId: req.user!.id,
+        targetUserId: req.user!.id,
+        action: 'gemini.generate',
+        outcome: 'failure',
+        ipAddress: getClientIp(req),
+        userAgent: getUserAgent(req),
+        metadata: { mode: 'source_exam', sourceType, focus: focusKey, status: status ?? 500 },
+      });
       if (status === 403 || status === 400) {
         res.status(status).json({
           error:
-            'Khóa API Gemini không hợp lệ hoặc bị từ chối quyền truy cập. Vui lòng kiểm tra khóa trong mục Settings > Secrets.',
+            'Khóa API Gemini BYOK của bạn không hợp lệ hoặc bị từ chối quyền truy cập. Vui lòng kiểm tra lại khóa trong phần Cài đặt BYOK.',
         });
         return;
       }
       if (status === 429) {
         res.status(429).json({
           error:
-            'Hệ thống Gemini đang vượt hạn mức gọi tạm thời (429). Vui lòng thử lại sau ít phút.',
+            'Khóa API Gemini của bạn đang vượt hạn mức gọi tạm thời (429). Vui lòng thử lại sau ít phút.',
         });
         return;
       }
       res.status(500).json({
         error:
           err instanceof Error
-            ? `Không thể sinh đề luyện tập từ nguồn tài liệu: ${err.message}`
+            ? `Không thể sinh đề luyện tập từ nguồn tài liệu: ${sanitizeErrorMessage(err)}`
             : 'Đã xảy ra lỗi không xác định khi phân tích tài liệu.',
       });
     }
+}
+
+export function createApp(options?: {
+  getDb?: () => DbQueryable | null;
+  geminiClientFactory?: (apiKey: string) => GeminiClientLike;
+  decksAssetsDir?: string;
+}): express.Express {
+  const getDb = options?.getDb ?? (() => getPool());
+  const geminiClientFactory = options?.geminiClientFactory ?? createDefaultGeminiClient;
+  const { requireAuth, requireRole } = createAuthMiddleware(getDb);
+  const app = express();
+  app.use(express.json({ limit: '8mb' }));
+
+  app.get('/api/health', async (_req, res) => {
+    const hasByokEncryptionKey = Boolean(getByokMasterKey());
+    try {
+      const dbHealth = await pingDatabase(getDb());
+      if (dbHealth.ok) {
+        res.status(200).json({
+          ok: true,
+          db: 'up',
+          latencyMs: dbHealth.latencyMs,
+          hasByokEncryptionKey,
+        });
+        return;
+      }
+      res.status(503).json({
+        ok: false,
+        db: 'down',
+        error: 'Database unavailable',
+        hasByokEncryptionKey,
+      });
+    } catch {
+      res.status(503).json({
+        ok: false,
+        db: 'down',
+        error: 'Database unavailable',
+        hasByokEncryptionKey,
+      });
+    }
   });
+
+  app.use('/api/auth', createAuthRouter(getDb));
+  app.use('/api/admin', requireAuth, requireRole('admin'), createAdminRouter(getDb));
+  app.use('/api/byok', requireAuth, createByokRouter(getDb));
+  app.use('/api/decks', requireAuth, createDecksRouter({ assetsDir: options?.decksAssetsDir }));
+  app.use('/api/progress', requireAuth, createProgressRouter(getDb));
+
+  app.use('/api/gemini', requireAuth);
+  app.post('/api/gemini/generate', async (req, res) => {
+    try {
+      const body = (req.body ?? {}) as { mode?: unknown; skill?: unknown; sourceType?: unknown };
+      const mode =
+        body.mode === 'pack' || body.mode === 'source_exam'
+          ? body.mode
+          : typeof body.sourceType === 'string' && body.sourceType
+            ? 'source_exam'
+            : typeof body.skill === 'string' && body.skill
+              ? 'pack'
+              : null;
+
+      if (mode === 'pack') {
+        await handleGeneratePack(req, res, getDb(), geminiClientFactory);
+        return;
+      }
+      if (mode === 'source_exam') {
+        await handleGenerateExamFromSource(req, res, getDb(), geminiClientFactory);
+        return;
+      }
+
+      res.status(400).json({
+        error: 'Chế độ generate không hợp lệ (cần mode="pack" hoặc mode="source_exam").',
+      });
+    } catch (err) {
+      console.error('[Gemini /api/gemini/generate Error]', sanitizeErrorMessage(err));
+      res.status(500).json({ error: 'Đã xảy ra lỗi không xác định khi gọi Gemini proxy.' });
+    }
+  });
+
+  app.post('/api/gemini/generate-pack', async (req, res) => {
+    try {
+      await handleGeneratePack(req, res, getDb(), geminiClientFactory);
+    } catch (err) {
+      console.error('[Gemini /api/gemini/generate-pack Error]', sanitizeErrorMessage(err));
+      res.status(500).json({ error: 'Đã xảy ra lỗi không xác định khi gọi Gemini proxy.' });
+    }
+  });
+
+  app.post('/api/gemini/generate-exam-from-source', async (req, res) => {
+    try {
+      await handleGenerateExamFromSource(req, res, getDb(), geminiClientFactory);
+    } catch (err) {
+      console.error('[Gemini /api/gemini/generate-exam-from-source Error]', sanitizeErrorMessage(err));
+      res.status(500).json({ error: 'Đã xảy ra lỗi không xác định khi gọi Gemini proxy.' });
+    }
+  });
+
+  // Guard legacy Gemini endpoints with per-user BYOK as well
+  app.post('/api/generate-pack', requireAuth, async (req, res) => {
+    try {
+      await handleGeneratePack(req, res, getDb(), geminiClientFactory);
+    } catch (err) {
+      console.error('[Gemini /api/generate-pack Error]', sanitizeErrorMessage(err));
+      res.status(500).json({ error: 'Đã xảy ra lỗi không xác định khi gọi Gemini proxy.' });
+    }
+  });
+
+  app.post('/api/generate-exam-from-source', requireAuth, async (req, res) => {
+    try {
+      await handleGenerateExamFromSource(req, res, getDb(), geminiClientFactory);
+    } catch (err) {
+      console.error('[Gemini /api/generate-exam-from-source Error]', sanitizeErrorMessage(err));
+      res.status(500).json({ error: 'Đã xảy ra lỗi không xác định khi gọi Gemini proxy.' });
+    }
+  });
+
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'API endpoint not found.' });
+  });
+
+  return app;
+}
+
+async function startServer() {
+  const app = createApp();
 
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
@@ -791,4 +1041,10 @@ Trích xuất phần nội dung chính bằng tiếng Nhật (khoảng 450–700
   });
 }
 
-startServer();
+const isMain =
+  Boolean(process.argv[1]) &&
+  path.resolve(process.argv[1]).toLowerCase() === path.resolve(__filename).toLowerCase();
+
+if (isMain) {
+  void startServer();
+}

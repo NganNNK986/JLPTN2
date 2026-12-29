@@ -29,13 +29,77 @@ export interface GeneratePackResult {
   passages: ReadingPassage[];
 }
 
+export interface ByokStatus {
+  configured: boolean;
+  maskedKey: string | null;
+  updatedAt: string | null;
+}
+
+export async function getByokStatus(): Promise<ByokStatus> {
+  const response = await fetch('/api/byok/status', {
+    method: 'GET',
+    credentials: 'include',
+  });
+  const payload = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!response.ok) {
+    throw new Error(
+      typeof payload?.error === 'string'
+        ? payload.error
+        : `Không thể kiểm tra trạng thái BYOK (${response.status}).`
+    );
+  }
+  return {
+    configured: Boolean(payload.configured),
+    maskedKey: typeof payload.maskedKey === 'string' ? payload.maskedKey : null,
+    updatedAt: typeof payload.updatedAt === 'string' ? payload.updatedAt : null,
+  };
+}
+
+export async function saveByokKey(apiKey: string): Promise<ByokStatus> {
+  const response = await fetch('/api/byok/key', {
+    method: 'PUT',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ apiKey }),
+  });
+  const payload = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!response.ok) {
+    throw new Error(
+      typeof payload?.error === 'string'
+        ? payload.error
+        : `Không thể lưu khóa Gemini BYOK (${response.status}).`
+    );
+  }
+  return {
+    configured: Boolean(payload.configured),
+    maskedKey: typeof payload.maskedKey === 'string' ? payload.maskedKey : null,
+    updatedAt: typeof payload.updatedAt === 'string' ? payload.updatedAt : null,
+  };
+}
+
+export async function deleteByokKey(): Promise<void> {
+  const response = await fetch('/api/byok/key', {
+    method: 'DELETE',
+    credentials: 'include',
+  });
+  const payload = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!response.ok) {
+    throw new Error(
+      typeof payload?.error === 'string'
+        ? payload.error
+        : `Không thể xóa khóa Gemini BYOK (${response.status}).`
+    );
+  }
+}
+
 export async function generateStudyPackFromGemini(
   req: GeneratePackRequest
 ): Promise<GeneratePackResult> {
-  const response = await fetch('/api/generate-pack', {
+  const response = await fetch('/api/gemini/generate', {
     method: 'POST',
+    credentials: 'include',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(req),
+    body: JSON.stringify({ mode: 'pack', ...req }),
   });
 
   const payload = await response.json().catch(() => ({}));
@@ -188,10 +252,11 @@ export interface GenerateSourceExamRequest {
 export async function generateExamFromSource(
   req: GenerateSourceExamRequest
 ): Promise<NormalizedSourceExamResult> {
-  const response = await fetch('/api/generate-exam-from-source', {
+  const response = await fetch('/api/gemini/generate', {
     method: 'POST',
+    credentials: 'include',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(req),
+    body: JSON.stringify({ mode: 'source_exam', ...req }),
   });
 
   const payload = (await response.json().catch(() => ({}))) as Record<string, unknown>;

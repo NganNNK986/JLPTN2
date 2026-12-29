@@ -13,7 +13,13 @@ import {
   StudyPackMeta,
   StudySkillType,
 } from './types/jlpt';
-import { loadAppState, saveAppState } from './utils/storage';
+import {
+  fetchRemoteProgress,
+  loadAppState,
+  mergeRemoteProgressIntoState,
+  pushRemoteProgress,
+  saveAppState,
+} from './utils/storage';
 import { applySrsReview, createInitialSrs, formatDateISO, upsertDailyLog } from './utils/srs';
 import {
   BUILT_IN_BACKUP_URL,
@@ -86,7 +92,7 @@ export default function App() {
     setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
   };
 
-  // Auto-save every state mutation to localStorage
+  // Auto-save every state mutation to localStorage (offline cache/fallback)
   useEffect(() => {
     const res = saveAppState(state);
     if (!res.ok && res.error) {
@@ -95,6 +101,33 @@ export default function App() {
       setStorageWarning(null);
     }
   }, [state]);
+
+  // Non-blocking initial pull of authenticated user's SRS & analytics from PostgreSQL
+  const hasMountedProgressSyncRef = useRef(false);
+  useEffect(() => {
+    let cancelled = false;
+    fetchRemoteProgress().then((remote) => {
+      if (cancelled || !remote) return;
+      setState((prev) => mergeRemoteProgressIntoState(prev, remote));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Debounced background push of SRS & analytics to PostgreSQL (silent offline fallback)
+  useEffect(() => {
+    if (!hasMountedProgressSyncRef.current) {
+      hasMountedProgressSyncRef.current = true;
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void pushRemoteProgress(state);
+    }, 1500);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [state.items, state.dailyLogs, state.examDate, state.speechRate]);
 
   // Hydrate the built-in JLPT N2 Kanji deck (2,029 entries across Tuần 1 – Tuần 8) once,
   // preserving existing starter examples and any user SRS progress in localStorage.
