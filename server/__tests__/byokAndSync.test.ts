@@ -180,7 +180,16 @@ class FullInMemoryDb implements DbQueryable {
       return { rows: [], rowCount: 1 };
     }
 
-    if (sql.includes('FROM byok_keys WHERE user_id = $1 AND provider = $2')) {
+    if (sql.startsWith('DELETE FROM byok_keys WHERE user_id = $1 AND provider = $2')) {
+      const userId = String(params[0]);
+      const provider = String(params[1]);
+      const idx = this.byokKeys.findIndex((k) => k.user_id === userId && k.provider === provider);
+      if (idx === -1) return { rows: [], rowCount: 0 };
+      const [removed] = this.byokKeys.splice(idx, 1);
+      return { rows: [{ id: removed.id } as T], rowCount: 1 };
+    }
+
+    if (sql.startsWith('SELECT') && sql.includes('FROM byok_keys WHERE user_id = $1 AND provider = $2')) {
       const userId = String(params[0]);
       const provider = String(params[1]);
       const row = this.byokKeys.find(
@@ -216,15 +225,6 @@ class FullInMemoryDb implements DbQueryable {
         });
       }
       return { rows: [{ updated_at: now } as T], rowCount: 1 };
-    }
-
-    if (sql.startsWith('DELETE FROM byok_keys WHERE user_id = $1 AND provider = $2')) {
-      const userId = String(params[0]);
-      const provider = String(params[1]);
-      const idx = this.byokKeys.findIndex((k) => k.user_id === userId && k.provider === provider);
-      if (idx === -1) return { rows: [], rowCount: 0 };
-      const [removed] = this.byokKeys.splice(idx, 1);
-      return { rows: [{ id: removed.id } as T], rowCount: 1 };
     }
 
     if (sql.includes('FROM srs_progress WHERE user_id = $1')) {
