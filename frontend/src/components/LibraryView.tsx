@@ -1,6 +1,7 @@
-import { useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
+  ClipboardList,
   Download,
   FileSpreadsheet,
   FileUp,
@@ -31,7 +32,12 @@ import {
 } from '../utils/importExport';
 import { createInitialSrs } from '../utils/srs';
 import { speakJapanese } from '../utils/speech';
-import { type UserRole } from '../utils/authClient';
+import {
+  type ContentBatchSummary,
+  fetchContentBatches,
+  submitContentBatch,
+  type UserRole,
+} from '../utils/authClient';
 import { type WatermarkIdentity } from '../utils/watermark';
 import { WatermarkLayer } from './WatermarkLayer';
 
@@ -39,11 +45,6 @@ interface LibraryViewProps {
   state: AppState;
   userRole: UserRole;
   watermark?: WatermarkIdentity;
-  onImportSharedJson?: (
-    rawText: string,
-    defaultSkill: StudySkillType,
-    packName: string
-  ) => Promise<{ importedCount: number; skippedInvalid: number } | null>;
   onAddItemsBatch: (summary: ImportSummary, packName: string, defaultSkill: StudySkillType) => void;
   onAddManualItem: (item: StudyItem) => void;
   onUpdateItem: (item: StudyItem) => void;
@@ -69,7 +70,6 @@ export function LibraryView({
   state,
   userRole,
   watermark,
-  onImportSharedJson,
   onAddItemsBatch,
   onAddManualItem,
   onUpdateItem,
@@ -77,6 +77,21 @@ export function LibraryView({
   onDeleteItem,
 }: LibraryViewProps) {
   const canIngestJson = userRole === 'moderator' || userRole === 'admin';
+  const [batches, setBatches] = useState<ContentBatchSummary[]>([]);
+
+  const loadBatches = useCallback(async () => {
+    if (!canIngestJson) return;
+    try {
+      const list = await fetchContentBatches('all');
+      setBatches(list);
+    } catch {
+      // Non-blocking when offline
+    }
+  }, [canIngestJson]);
+
+  useEffect(() => {
+    void loadBatches();
+  }, [loadBatches]);
   const [search, setSearch] = useState('');
   const [skillFilter, setSkillFilter] = useState<'all' | StudySkillType>('all');
   const [packFilter, setPackFilter] = useState<string>('all');
@@ -202,41 +217,38 @@ export function LibraryView({
         trimmed.startsWith('{') ||
         trimmed.startsWith('[');
 
-      const summary = isJson
-        ? importFromJsonText(
-            trimmed,
-            state.items,
-            state.readingPassages,
-            state.starQuestions,
-            {
+      if (isJson) {
+        // Moderator/Admin JSON import submits a draft batch to backend for Admin approval (no direct publish shortcut)
+        const parsed = JSON.parse(trimmed) as unknown;
+        const packTitle = importPackName.trim() || filenameHint || 'Bản nháp JSON N2';
+        const bodyPayload = Array.isArray(parsed)
+          ? { title: packTitle, defaultSkill: importDefaultSkill, defaultTopic: packTitle, items: parsed }
+          : {
+              ...(parsed as Record<string, unknown>),
+              title: packTitle,
               defaultSkill: importDefaultSkill,
-              defaultTopic: importPackName.trim() || 'Bộ thẻ nhập JSON',
-              resetSrs: true,
-            }
-          )
-        : importFromCsvText(trimmed, state.items, {
-            defaultSkill: importDefaultSkill,
-            defaultTopic: importPackName.trim() || 'Bộ thẻ nhập CSV',
-          });
+              defaultTopic: packTitle,
+            };
 
-      const totalAdded =
-        summary.addedItems.length +
-        summary.addedReading.length +
-        summary.addedStarQuestions.length;
-
-      let serverNote = '';
-      if (isJson && onImportSharedJson) {
-        const serverRes = await onImportSharedJson(
-          trimmed,
-          importDefaultSkill,
-          importPackName.trim() || filenameHint || 'Kho nội dung Moderator'
-        );
-        if (serverRes) {
-          serverNote = ` · Đã đồng bộ ${serverRes.importedCount} mục lên máy chủ`;
-        }
+        const batchRes = await submitContentBatch(bodyPayload);
+        setImportFeedback({
+          type: 'success',
+          message: `${batchRes.message} (${batchRes.importedCount} mục hợp lệ${
+            batchRes.skippedInvalid > 0 ? `, bỏ qua ${batchRes.skippedInvalid} dòng lỗi` : ''
+          }). Dữ liệu sẽ xuất hiện trong kho sau khi Admin phê duyệt.`,
+        });
+        setPasteText('');
+        void loadBatches();
+        return;
       }
 
-      if (totalAdded === 0 && !serverNote) {
+      const summary = importFromCsvText(trimmed, state.items, {
+        defaultSkill: importDefaultSkill,
+        defaultTopic: importPackName.trim() || 'Bộ thẻ nhập CSV',
+      });
+
+      const totalAdded = summary.addedItems.length;
+      if (totalAdded === 0) {
         setImportFeedback({
           type: 'error',
           message: `Không có mục mới nào được thêm (trùng lặp: ${summary.skippedDuplicates}, dòng thiếu dữ liệu: ${summary.invalidRows}).`,
@@ -244,20 +256,16 @@ export function LibraryView({
         return;
       }
 
-      if (totalAdded > 0) {
-        onAddItemsBatch(
-          summary,
-          importPackName.trim() || filenameHint || 'Bộ deck N2 nhập ngoài',
-          importDefaultSkill
-        );
-      }
+      onAddItemsBatch(
+        summary,
+        importPackName.trim() || filenameHint || 'Bộ deck N2 nhập ngoài',
+        importDefaultSkill
+      );
       setImportFeedback({
         type: 'success',
-        message: `Đã nhập thành công ${summary.addedItems.length} thẻ học${
-          summary.addedReading.length > 0 ? `, ${summary.addedReading.length} bài đọc` : ''
-        }${
+        message: `Đã nhập thành công ${summary.addedItems.length} thẻ học từ CSV${
           summary.skippedDuplicates > 0 ? ` (bỏ qua ${summary.skippedDuplicates} mục trùng)` : ''
-        }${serverNote}.`,
+        }.`,
       });
       setPasteText('');
       setPage(1);
@@ -375,53 +383,95 @@ export function LibraryView({
 
         <div className="flex flex-wrap items-center gap-2">
           {canIngestJson ? (
-            <button
-              type="button"
-              onClick={() => {
-                setShowImportPanel((prev) => !prev);
-                setImportFeedback(null);
-              }}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-indigo-jp hover:bg-indigo-jp-hover rounded-lg whitespace-nowrap cursor-pointer transition-colors"
-            >
-              <FileUp className="w-3.5 h-3.5" />
-              <span>Nhập JSON / CSV (Moderator)</span>
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowImportPanel((prev) => !prev);
+                  setImportFeedback(null);
+                }}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-indigo-jp hover:bg-indigo-jp-hover rounded-lg whitespace-nowrap cursor-pointer transition-colors"
+              >
+                <FileUp className="w-3.5 h-3.5" />
+                <span>Nhập JSON / CSV (Bản nháp)</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleExportCsv}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-ink bg-paper hover:bg-surface-hover border border-hairline rounded-lg whitespace-nowrap cursor-pointer transition-colors"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5 text-ink-muted" />
+                <span>Xuất CSV</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleExportJson}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-ink bg-paper hover:bg-surface-hover border border-hairline rounded-lg whitespace-nowrap cursor-pointer transition-colors"
+              >
+                <Download className="w-3.5 h-3.5 text-ink-muted" />
+                <span>Sao lưu JSON</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={openAddModal}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-ink bg-paper hover:bg-surface-hover border border-hairline rounded-lg whitespace-nowrap cursor-pointer transition-colors"
+              >
+                <Plus className="w-3.5 h-3.5 text-indigo-jp" />
+                <span>Thêm thẻ</span>
+              </button>
+            </>
           ) : (
             <span className="inline-flex items-center px-3 py-1.5 text-[11px] font-medium text-ink-muted bg-subtle border border-hairline rounded-lg">
-              Nhập liệu JSON (Từ vựng · Ngữ pháp · Kanji) dành cho Moderator / Admin
+              Chế độ chỉ đọc (Học viên) · Nhập/Xuất dữ liệu dành cho Moderator & Admin
             </span>
-          )}
-
-          <button
-            type="button"
-            onClick={handleExportCsv}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-ink bg-paper hover:bg-surface-hover border border-hairline rounded-lg whitespace-nowrap cursor-pointer transition-colors"
-          >
-            <FileSpreadsheet className="w-3.5 h-3.5 text-ink-muted" />
-            <span>Xuất CSV</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={handleExportJson}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-ink bg-paper hover:bg-surface-hover border border-hairline rounded-lg whitespace-nowrap cursor-pointer transition-colors"
-          >
-            <Download className="w-3.5 h-3.5 text-ink-muted" />
-            <span>Sao lưu JSON</span>
-          </button>
-
-          {canIngestJson && (
-            <button
-              type="button"
-              onClick={openAddModal}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-ink bg-paper hover:bg-surface-hover border border-hairline rounded-lg whitespace-nowrap cursor-pointer transition-colors"
-            >
-              <Plus className="w-3.5 h-3.5 text-indigo-jp" />
-              <span>Thêm thẻ</span>
-            </button>
           )}
         </div>
       </div>
+
+      {/* Submitted Draft Batches Tracker (Moderator / Admin only) */}
+      {canIngestJson && batches.length > 0 && (
+        <section className="bg-paper border border-hairline rounded-xl p-4 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-xs font-semibold text-ink inline-flex items-center gap-1.5">
+              <ClipboardList className="w-3.5 h-3.5 text-indigo-jp" />
+              <span>Bản nháp JSON đã gửi duyệt ({batches.length})</span>
+            </h2>
+          </div>
+          <div className="divide-y divide-hairline text-xs">
+            {batches.slice(0, 6).map((b) => (
+              <div key={b.id} className="py-2 first:pt-0 last:pb-0 flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <span className="font-medium text-ink">{b.title}</span>
+                  <span className="text-ink-muted ml-2">
+                    ({SKILL_LABELS[b.defaultSkill]} · {b.itemCount} mục)
+                  </span>
+                  {b.reviewNote && (
+                    <span className="text-ink-muted block text-[11px]">Ghi chú Admin: {b.reviewNote}</span>
+                  )}
+                </div>
+                <span
+                  className={`px-2 py-0.5 rounded-full text-[11px] font-medium ${
+                    b.status === 'draft'
+                      ? 'bg-ochre/15 text-ochre'
+                      : b.status === 'approved'
+                        ? 'bg-pine/15 text-pine'
+                        : 'bg-hanko/15 text-hanko'
+                  }`}
+                >
+                  {b.status === 'draft'
+                    ? 'Chờ Admin duyệt'
+                    : b.status === 'approved'
+                      ? 'Đã phát hành'
+                      : 'Từ chối'}
+                </span>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
 
       {/* Collapsible Import JSON / CSV Panel (Moderator / Admin only) */}
       {canIngestJson && showImportPanel && (

@@ -5,6 +5,7 @@ import { hashSessionToken, parseCookies } from './crypto';
 export type AppRole = 'guest' | 'member' | 'moderator' | 'admin';
 export type UserRole = 'member' | 'moderator' | 'admin';
 export type UserStatus = 'active' | 'disabled';
+export type UserPlan = 'free' | 'pro';
 
 export function normalizeUserRole(raw: unknown): UserRole | null {
   if (raw === 'admin' || raw === 'moderator' || raw === 'member') {
@@ -16,6 +17,24 @@ export function normalizeUserRole(raw: unknown): UserRole | null {
   return null;
 }
 
+export function normalizeUserPlan(raw: unknown): UserPlan {
+  return raw === 'pro' ? 'pro' : 'free';
+}
+
+export function isAdminApprovalRequired(): boolean {
+  return (process.env.REQUIRE_ADMIN_APPROVAL ?? 'false').trim().toLowerCase() === 'true';
+}
+
+export function getOtpTtlSeconds(): number {
+  const parsed = Number(process.env.OTP_TTL_SECONDS || 600);
+  return Number.isFinite(parsed) && parsed >= 60 ? Math.min(Math.round(parsed), 3600) : 600;
+}
+
+export function getOtpResendCooldownSeconds(): number {
+  const parsed = Number(process.env.OTP_RESEND_COOLDOWN_SECONDS || 60);
+  return Number.isFinite(parsed) && parsed >= 0 ? Math.min(Math.round(parsed), 600) : 60;
+}
+
 export interface AuthenticatedUser {
   id: string;
   email: string;
@@ -23,6 +42,8 @@ export interface AuthenticatedUser {
   phone?: string | null;
   role: UserRole;
   status: UserStatus;
+  plan: UserPlan;
+  planExpiresAt: string | null;
   mustChangePassword?: boolean;
   createdAt: string;
   lastLoginAt: string | null;
@@ -45,6 +66,8 @@ interface SessionUserRow {
   phone?: string | null;
   role: string;
   status: UserStatus;
+  plan?: string | null;
+  plan_expires_at?: Date | string | null;
   must_change_password?: boolean;
   created_at: Date | string;
   last_login_at: Date | string | null;
@@ -124,6 +147,8 @@ export function createAuthMiddleware(getDb: () => DbQueryable | null) {
            u.phone,
            u.role,
            u.status,
+           u.plan,
+           u.plan_expires_at,
            u.must_change_password,
            u.created_at,
            u.last_login_at
@@ -161,6 +186,8 @@ export function createAuthMiddleware(getDb: () => DbQueryable | null) {
         phone: row.phone ?? null,
         role: normalizedRole,
         status: row.status,
+        plan: normalizeUserPlan(row.plan),
+        planExpiresAt: toIsoString(row.plan_expires_at),
         mustChangePassword: Boolean(row.must_change_password),
         createdAt: toIsoString(row.created_at) ?? new Date().toISOString(),
         lastLoginAt: toIsoString(row.last_login_at),

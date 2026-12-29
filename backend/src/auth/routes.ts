@@ -18,10 +18,15 @@ import {
   type AuthenticatedUser,
   createAuthMiddleware,
   extractSessionToken,
+  getOtpResendCooldownSeconds,
+  getOtpTtlSeconds,
   getSessionCookieName,
   getSessionTtlMs,
+  isAdminApprovalRequired,
   isCookieSecure,
+  normalizeUserPlan,
   normalizeUserRole,
+  type UserPlan,
   type UserRole,
   type UserStatus,
 } from './middleware';
@@ -34,6 +39,8 @@ interface UserRow {
   phone?: string | null;
   role: string;
   status: UserStatus;
+  plan?: string | null;
+  plan_expires_at?: Date | string | null;
   must_change_password?: boolean;
   last_login_at: Date | string | null;
   created_at: Date | string;
@@ -46,6 +53,7 @@ interface OtpRow {
   full_name: string;
   phone: string | null;
   otp_hash: string;
+  password_hash?: string | null;
   expires_at: Date | string;
   attempts: number;
   verified_at: Date | string | null;
@@ -68,7 +76,6 @@ interface AccountRequestRow {
   updated_at?: Date | string;
 }
 
-const OTP_TTL_SECONDS = 600;
 const MAX_OTP_ATTEMPTS = 5;
 
 // Precomputed dummy scrypt hash to reduce timing differences when email is not found
@@ -88,6 +95,8 @@ function toSafeUser(row: UserRow): AuthenticatedUser {
     phone: row.phone ?? null,
     role: normalizedRole,
     status: row.status,
+    plan: normalizeUserPlan(row.plan),
+    planExpiresAt: toIso(row.plan_expires_at),
     mustChangePassword: Boolean(row.must_change_password),
     createdAt: toIso(row.created_at) ?? new Date().toISOString(),
     lastLoginAt: toIso(row.last_login_at),
@@ -130,7 +139,16 @@ export function createAuthRouter(
   const { requireAuth } = createAuthMiddleware(getDb);
   const mailer = options?.mailer ?? createDefaultMailer();
 
-  // Registration requires email OTP verification + Admin approval (NO direct open registration at /register).
+  // Public registration config (B2C instant vs B2B admin approval)
+  router.get('/config', (_req, res) => {
+    res.status(200).json({
+      requireAdminApproval: isAdminApprovalRequired(),
+      otpTtlSeconds: getOtpTtlSeconds(),
+      otpResendCooldownSeconds: getOtpResendCooldownSeconds(),
+    });
+  });
+
+  // Registration requires email OTP verification (NO direct unverified /register endpoint).
 
   router.post('/register/request-otp', async (req, res) => {
     try {
@@ -138,11 +156,14 @@ export function createAuthRouter(
         email?: unknown;
         fullName?: unknown;
         phone?: unknown;
+        password?: unknown;
       };
       const email = typeof body.email === 'string' ? normalizeEmail(body.email) : '';
       const fullName =
         typeof body.fullName === 'string' ? body.fullName.trim().slice(0, 120) : '';
       const phone = normalizePhone(body.phone);
+      const password = typeof body.password === 'string' ? body.password : '';
+      const requireAdminApproval = isAdminApprovalRequired();
 
       if (!email || !isValidEmail(email)) {
         res.status(400).json({ error: 'Vui lòng nhập địa chỉ email hợp lệ.' });
@@ -154,6 +175,10 @@ export function createAuthRouter(
       }
       if (phone && !/^[0-9+\-\s().]{7,30}$/.test(phone)) {
         res.status(400).json({ error: 'Số điện thoại không đúng định dạng.' });
+        return;
+      }
+      if (!requireAdminApproval && password.length < 8) {
+        res.status(400).json({ error: 'Mật khẩu phải có tối thiểu 8 ký tự.' });
         return;
       }
 
@@ -172,28 +197,57 @@ export function createAuthRouter(
         return;
       }
 
-      const pendingReq = await db.query<{ id: string }>(
-        `SELECT id FROM account_requests
-         WHERE LOWER(email) = $1 AND status = 'pending_admin'
-         LIMIT 1`,
-        [email]
-      );
-      if (pendingReq.rows.length > 0) {
-        res.status(409).json({
-          error: 'Email này đã gửi yêu cầu đăng ký và đang chờ quản trị viên xét duyệt.',
-        });
-        return;
+      if (requireAdminApproval) {
+        const pendingReq = await db.query<{ id: string }>(
+          `SELECT id FROM account_requests
+           WHERE LOWER(email) = $1 AND status = 'pending_admin'
+           LIMIT 1`,
+          [email]
+        );
+        if (pendingReq.rows.length > 0) {
+          res.status(409).json({
+            error: 'Email này đã gửi yêu cầu đăng ký và đang chờ quản trị viên xét duyệt.',
+          });
+          return;
+        }
       }
 
+      // Enforce per-email OTP resend cooldown
+      const cooldownSeconds = getOtpResendCooldownSeconds();
+      if (cooldownSeconds > 0) {
+        const recentOtp = await db.query<{ created_at: Date | string }>(
+          `SELECT created_at
+           FROM email_otp_verifications
+           WHERE LOWER(email) = $1
+           ORDER BY created_at DESC
+           LIMIT 1`,
+          [email]
+        );
+        if (recentOtp.rows.length > 0) {
+          const lastSentMs = new Date(recentOtp.rows[0].created_at).getTime();
+          const elapsedSec = Math.floor((Date.now() - lastSentMs) / 1000);
+          if (Number.isFinite(elapsedSec) && elapsedSec < cooldownSeconds) {
+            const retryAfterSeconds = Math.max(1, cooldownSeconds - elapsedSec);
+            res.status(429).json({
+              error: `Vui lòng đợi ${retryAfterSeconds} giây trước khi yêu cầu gửi lại mã OTP.`,
+              retryAfterSeconds,
+            });
+            return;
+          }
+        }
+      }
+
+      const otpTtlSeconds = getOtpTtlSeconds();
       const otp = generateNumericOtp(6);
       const otpHash = hashOtp(email, otp);
-      const expiresAt = new Date(Date.now() + OTP_TTL_SECONDS * 1000);
+      const passwordHash = !requireAdminApproval ? await hashPassword(password) : null;
+      const expiresAt = new Date(Date.now() + otpTtlSeconds * 1000);
       const otpId = crypto.randomUUID();
 
       await db.query(
-        `INSERT INTO email_otp_verifications (id, email, full_name, phone, otp_hash, expires_at)
-         VALUES ($1, $2, $3, $4, $5, $6)`,
-        [otpId, email, fullName, phone, otpHash, expiresAt.toISOString()]
+        `INSERT INTO email_otp_verifications (id, email, full_name, phone, otp_hash, password_hash, expires_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+        [otpId, email, fullName, phone, otpHash, passwordHash, expiresAt.toISOString()]
       );
 
       const delivery = await mailer.send({
@@ -203,8 +257,10 @@ export function createAuthRouter(
         text:
           `Xin chào ${fullName},\n\n` +
           `Mã OTP xác thực email đăng ký tài khoản N2 道場 của bạn là: ${otp}\n` +
-          `Mã có hiệu lực trong ${Math.round(OTP_TTL_SECONDS / 60)} phút.\n\n` +
-          `Sau khi xác thực OTP, yêu cầu của bạn sẽ được chuyển tới quản trị viên để xét duyệt.`,
+          `Mã có hiệu lực trong ${Math.round(otpTtlSeconds / 60)} phút.\n\n` +
+          (requireAdminApproval
+            ? 'Sau khi xác thực OTP, yêu cầu của bạn sẽ được chuyển tới quản trị viên để xét duyệt.'
+            : 'Sau khi xác thực OTP, tài khoản của bạn sẽ được kích hoạt ngay để bắt đầu ôn thi JLPT N2.'),
       });
 
       await writeAuditLog(db, {
@@ -214,13 +270,18 @@ export function createAuthRouter(
         outcome: 'success',
         ipAddress: getClientIp(req),
         userAgent: getUserAgent(req),
-        metadata: { email, deliveryChannel: delivery.channel },
+        metadata: {
+          email,
+          deliveryChannel: delivery.channel,
+          mode: requireAdminApproval ? 'b2b' : 'b2c',
+        },
       });
 
       res.status(200).json({
         ok: true,
         email,
-        expiresInSeconds: OTP_TTL_SECONDS,
+        expiresInSeconds: otpTtlSeconds,
+        cooldownSeconds,
         deliveryChannel: delivery.channel,
         message: 'Mã OTP đã được gửi tới email của bạn. Vui lòng kiểm tra hộp thư để xác thực.',
       });
@@ -235,6 +296,7 @@ export function createAuthRouter(
       const body = (req.body ?? {}) as { email?: unknown; otp?: unknown };
       const email = typeof body.email === 'string' ? normalizeEmail(body.email) : '';
       const otp = typeof body.otp === 'string' ? body.otp.trim() : '';
+      const requireAdminApproval = isAdminApprovalRequired();
 
       if (!email || !isValidEmail(email)) {
         res.status(400).json({ error: 'Email không hợp lệ.' });
@@ -252,7 +314,7 @@ export function createAuthRouter(
       }
 
       const otpRes = await db.query<OtpRow>(
-        `SELECT id, email, full_name, phone, otp_hash, expires_at, attempts, verified_at, consumed_at, created_at
+        `SELECT id, email, full_name, phone, otp_hash, password_hash, expires_at, attempts, verified_at, consumed_at, created_at
          FROM email_otp_verifications
          WHERE LOWER(email) = $1
            AND consumed_at IS NULL
@@ -262,7 +324,9 @@ export function createAuthRouter(
       );
 
       if (otpRes.rows.length === 0) {
-        res.status(400).json({ error: 'Không tìm thấy mã OTP hợp lệ. Vui lòng yêu cầu gửi lại mã mới.' });
+        res.status(400).json({
+          error: 'Không tìm thấy mã OTP hợp lệ. Vui lòng yêu cầu gửi lại mã mới.',
+        });
         return;
       }
 
@@ -289,7 +353,7 @@ export function createAuthRouter(
         return;
       }
 
-      // Re-check uniqueness before creating account_requests
+      // Re-check uniqueness before creating user / account_request
       const existingUser = await db.query<{ id: string }>(
         'SELECT id FROM users WHERE LOWER(email) = $1 LIMIT 1',
         [email]
@@ -299,6 +363,92 @@ export function createAuthRouter(
         return;
       }
 
+      if (!requireAdminApproval) {
+        // B2C Instant Activation
+        if (!otpRow.password_hash) {
+          res.status(400).json({
+            error: 'Phiên đăng ký thiếu thông tin mật khẩu. Vui lòng đăng ký lại từ bước đầu.',
+          });
+          return;
+        }
+
+        await db.query(
+          'UPDATE email_otp_verifications SET verified_at = NOW(), consumed_at = NOW() WHERE id = $1',
+          [otpRow.id]
+        );
+
+        const newUserId = crypto.randomUUID();
+        const insertedUser = await db.query<UserRow>(
+          `INSERT INTO users (id, email, password_hash, display_name, phone, role, status, plan, plan_expires_at, must_change_password)
+           VALUES ($1, $2, $3, $4, $5, 'member', 'active', 'free', NULL, FALSE)
+           RETURNING id, email, display_name, phone, role, status, plan, plan_expires_at, must_change_password, last_login_at, created_at`,
+          [newUserId, email, otpRow.password_hash, otpRow.full_name, otpRow.phone]
+        );
+
+        const userRow = insertedUser.rows[0];
+        const ipAddress = getClientIp(req);
+        const userAgent = getUserAgent(req);
+        const token = generateSessionToken();
+        const tokenHash = hashSessionToken(token);
+        const ttlMs = getSessionTtlMs();
+        const expiresAt = new Date(Date.now() + ttlMs);
+        const sessionId = crypto.randomUUID();
+
+        await db.query(
+          `INSERT INTO sessions (id, user_id, token_hash, user_agent, ip_address, expires_at)
+           VALUES ($1, $2, $3, $4, $5, $6)`,
+          [sessionId, userRow.id, tokenHash, userAgent, ipAddress, expiresAt.toISOString()]
+        );
+
+        const nowIso = new Date().toISOString();
+        await db.query('UPDATE users SET last_login_at = NOW(), updated_at = NOW() WHERE id = $1', [
+          userRow.id,
+        ]);
+
+        await writeAuditLog(db, {
+          actorUserId: userRow.id,
+          targetUserId: userRow.id,
+          action: 'auth.register.instant_member',
+          outcome: 'success',
+          ipAddress,
+          userAgent,
+          metadata: { email, role: 'member', plan: 'free' },
+        });
+
+        // Optional welcome email (best-effort)
+        void mailer
+          .send({
+            to: email,
+            kind: 'welcome_member',
+            subject: '[N2 道場] Chào mừng bạn đến với hệ thống ôn thi JLPT N2',
+            text:
+              `Xin chào ${otpRow.full_name},\n\n` +
+              `Tài khoản N2 道場 (${email}) của bạn đã được kích hoạt thành công ở gói Free.\n` +
+              `Chúc bạn ôn tập hiệu quả và chinh phục kỳ thi JLPT N2!`,
+          })
+          .catch(() => undefined);
+
+        res.cookie(getSessionCookieName(), token, {
+          httpOnly: true,
+          sameSite: 'lax',
+          secure: isCookieSecure(),
+          path: '/',
+          maxAge: ttlMs,
+        });
+
+        res.status(201).json({
+          ok: true,
+          mode: 'instant',
+          user: toSafeUser({ ...userRow, last_login_at: nowIso }),
+          token,
+          sessionCode: sessionId.slice(0, 8).toUpperCase(),
+          expiresAt: expiresAt.toISOString(),
+          message: 'Xác thực email thành công! Tài khoản đã được kích hoạt và đăng nhập.',
+        });
+        return;
+      }
+
+      // B2B Mode: create pending_admin account_requests
       const pendingReq = await db.query<{ id: string }>(
         `SELECT id FROM account_requests
          WHERE LOWER(email) = $1 AND status = 'pending_admin'
@@ -337,6 +487,7 @@ export function createAuthRouter(
 
       res.status(201).json({
         ok: true,
+        mode: 'pending_admin',
         request: toSafeAccountRequest(inserted.rows[0]),
         message:
           'Xác thực email thành công! Yêu cầu đăng ký của bạn đã được gửi tới quản trị viên để xét duyệt.',
@@ -369,7 +520,7 @@ export function createAuthRouter(
       const userAgent = getUserAgent(req);
 
       const userRes = await db.query<UserRow>(
-        `SELECT id, email, password_hash, display_name, phone, role, status, must_change_password, last_login_at, created_at
+        `SELECT id, email, password_hash, display_name, phone, role, status, plan, plan_expires_at, must_change_password, last_login_at, created_at
          FROM users
          WHERE LOWER(email) = $1
          LIMIT 1`,
@@ -446,7 +597,7 @@ export function createAuthRouter(
         outcome: 'success',
         ipAddress,
         userAgent,
-        metadata: { role: safeUser.role },
+        metadata: { role: safeUser.role, plan: safeUser.plan },
       });
 
       res.cookie(getSessionCookieName(), token, {
@@ -608,6 +759,22 @@ export function createAdminRouter(
   const router = express.Router();
   const mailer = options?.mailer ?? createDefaultMailer();
 
+  async function isLastActiveAdmin(db: DbQueryable, targetUserId: string): Promise<boolean> {
+    const targetRes = await db.query<{ role: string; status: string }>(
+      'SELECT role, status FROM users WHERE id = $1 LIMIT 1',
+      [targetUserId]
+    );
+    const target = targetRes.rows[0];
+    if (!target || target.role !== 'admin' || target.status !== 'active') {
+      return false;
+    }
+    const countRes = await db.query<{ cnt: number | string }>(
+      "SELECT COUNT(*)::int AS cnt FROM users WHERE role = 'admin' AND status = 'active'"
+    );
+    const activeAdmins = Number(countRes.rows[0]?.cnt ?? 0);
+    return activeAdmins <= 1;
+  }
+
   router.get('/users', async (_req, res) => {
     try {
       const db = getDb();
@@ -617,7 +784,7 @@ export function createAdminRouter(
       }
 
       const result = await db.query<UserRow>(
-        `SELECT id, email, display_name, phone, role, status, must_change_password, last_login_at, created_at
+        `SELECT id, email, display_name, phone, role, status, plan, plan_expires_at, must_change_password, last_login_at, created_at
          FROM users
          ORDER BY created_at DESC`
       );
@@ -637,6 +804,7 @@ export function createAdminRouter(
         phone?: unknown;
         role?: unknown;
         status?: unknown;
+        plan?: unknown;
       };
 
       const email = typeof body.email === 'string' ? normalizeEmail(body.email) : '';
@@ -647,6 +815,7 @@ export function createAdminRouter(
       const role: UserRole | null =
         body.role === undefined ? 'member' : normalizeUserRole(body.role);
       const status: UserStatus = body.status === 'disabled' ? 'disabled' : 'active';
+      const plan: UserPlan = normalizeUserPlan(body.plan);
 
       if (!email || !isValidEmail(email)) {
         res.status(400).json({ error: 'Email không hợp lệ.' });
@@ -688,10 +857,10 @@ export function createAdminRouter(
       const passwordHash = await hashPassword(password);
 
       const inserted = await db.query<UserRow>(
-        `INSERT INTO users (id, email, password_hash, display_name, phone, role, status)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)
-         RETURNING id, email, display_name, phone, role, status, must_change_password, last_login_at, created_at`,
-        [id, email, passwordHash, displayName, phone, role, status]
+        `INSERT INTO users (id, email, password_hash, display_name, phone, role, status, plan, plan_expires_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NULL)
+         RETURNING id, email, display_name, phone, role, status, plan, plan_expires_at, must_change_password, last_login_at, created_at`,
+        [id, email, passwordHash, displayName, phone, role, status, plan]
       );
 
       const created = inserted.rows[0];
@@ -702,7 +871,7 @@ export function createAdminRouter(
         outcome: 'success',
         ipAddress: getClientIp(req),
         userAgent: getUserAgent(req),
-        metadata: { role, status, email },
+        metadata: { role, status, plan, email },
       });
 
       res.status(201).json({ user: toSafeUser(created) });
@@ -734,11 +903,18 @@ export function createAdminRouter(
         return;
       }
 
+      if (nextRole !== 'admin' && (await isLastActiveAdmin(db, targetId))) {
+        res.status(400).json({
+          error: 'Không thể hạ quyền quản trị viên hoạt động cuối cùng của hệ thống.',
+        });
+        return;
+      }
+
       const updated = await db.query<UserRow>(
         `UPDATE users
          SET role = $1, updated_at = NOW()
          WHERE id = $2
-         RETURNING id, email, display_name, phone, role, status, must_change_password, last_login_at, created_at`,
+         RETURNING id, email, display_name, phone, role, status, plan, plan_expires_at, must_change_password, last_login_at, created_at`,
         [nextRole, targetId]
       );
 
@@ -761,6 +937,66 @@ export function createAdminRouter(
     } catch (err) {
       console.error('[Admin PATCH /users/:id/role Error]', sanitizeErrorMessage(err));
       res.status(503).json({ error: 'Không thể cập nhật vai trò tài khoản.' });
+    }
+  });
+
+  router.patch('/users/:id/plan', async (req, res) => {
+    try {
+      const targetId = req.params.id;
+      const body = (req.body ?? {}) as { plan?: unknown; planExpiresAt?: unknown };
+      if (body.plan !== 'free' && body.plan !== 'pro') {
+        res.status(400).json({ error: 'Gói tài khoản không hợp lệ (chỉ chấp nhận free hoặc pro).' });
+        return;
+      }
+      const nextPlan: UserPlan = body.plan;
+
+      let nextExpiresAt: string | null = null;
+      if (nextPlan === 'pro' && body.planExpiresAt !== undefined && body.planExpiresAt !== null && body.planExpiresAt !== '') {
+        if (typeof body.planExpiresAt !== 'string') {
+          res.status(400).json({ error: 'planExpiresAt phải là chuỗi ngày ISO hợp lệ.' });
+          return;
+        }
+        const parsedTs = Date.parse(body.planExpiresAt.trim());
+        if (Number.isNaN(parsedTs)) {
+          res.status(400).json({ error: 'planExpiresAt không đúng định dạng ngày giờ hợp lệ.' });
+          return;
+        }
+        nextExpiresAt = new Date(parsedTs).toISOString();
+      }
+
+      const db = getDb();
+      if (!db) {
+        res.status(503).json({ error: 'Cơ sở dữ liệu tạm thời không khả dụng.' });
+        return;
+      }
+
+      const updated = await db.query<UserRow>(
+        `UPDATE users
+         SET plan = $1, plan_expires_at = $2, updated_at = NOW()
+         WHERE id = $3
+         RETURNING id, email, display_name, phone, role, status, plan, plan_expires_at, must_change_password, last_login_at, created_at`,
+        [nextPlan, nextExpiresAt, targetId]
+      );
+
+      if (updated.rows.length === 0) {
+        res.status(404).json({ error: 'Không tìm thấy tài khoản.' });
+        return;
+      }
+
+      await writeAuditLog(db, {
+        actorUserId: req.user?.id ?? null,
+        targetUserId: targetId,
+        action: 'admin.user.plan_update',
+        outcome: 'success',
+        ipAddress: getClientIp(req),
+        userAgent: getUserAgent(req),
+        metadata: { plan: nextPlan, planExpiresAt: nextExpiresAt },
+      });
+
+      res.status(200).json({ user: toSafeUser(updated.rows[0]) });
+    } catch (err) {
+      console.error('[Admin PATCH /users/:id/plan Error]', sanitizeErrorMessage(err));
+      res.status(503).json({ error: 'Không thể cập nhật gói tài khoản.' });
     }
   });
 
@@ -787,11 +1023,18 @@ export function createAdminRouter(
         return;
       }
 
+      if (nextStatus === 'disabled' && (await isLastActiveAdmin(db, targetId))) {
+        res.status(400).json({
+          error: 'Không thể khóa quản trị viên hoạt động cuối cùng của hệ thống.',
+        });
+        return;
+      }
+
       const updated = await db.query<UserRow>(
         `UPDATE users
          SET status = $1, updated_at = NOW()
          WHERE id = $2
-         RETURNING id, email, display_name, phone, role, status, must_change_password, last_login_at, created_at`,
+         RETURNING id, email, display_name, phone, role, status, plan, plan_expires_at, must_change_password, last_login_at, created_at`,
         [nextStatus, targetId]
       );
 
@@ -963,9 +1206,9 @@ export function createAdminRouter(
       const newUserId = crypto.randomUUID();
 
       const insertedUser = await db.query<UserRow>(
-        `INSERT INTO users (id, email, password_hash, display_name, phone, role, status, must_change_password)
-         VALUES ($1, $2, $3, $4, $5, $6, 'active', TRUE)
-         RETURNING id, email, display_name, phone, role, status, must_change_password, last_login_at, created_at`,
+        `INSERT INTO users (id, email, password_hash, display_name, phone, role, status, plan, plan_expires_at, must_change_password)
+         VALUES ($1, $2, $3, $4, $5, $6, 'active', 'free', NULL, TRUE)
+         RETURNING id, email, display_name, phone, role, status, plan, plan_expires_at, must_change_password, last_login_at, created_at`,
         [
           newUserId,
           normalizeEmail(requestRow.email),
@@ -999,7 +1242,7 @@ export function createAdminRouter(
           `Email đăng nhập: ${normalizeEmail(requestRow.email)}\n` +
           `Mật khẩu tạm thời: ${generatedPassword}\n` +
           `Vai trò: ${assignedRole}\n\n` +
-          `Vui lòng đăng nhập và đổi mật khẩu cá nhân ngay sau lần đăng nhập đầu tiên.`,
+          `Bạn có thể đăng nhập ngay và đổi sang mật khẩu cá nhân bất cứ lúc nào.`,
       });
 
       await writeAuditLog(db, {

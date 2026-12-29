@@ -3,6 +3,8 @@ import {
   AlertCircle,
   CheckCircle2,
   ClipboardList,
+  Eye,
+  FileJson,
   KeyRound,
   Loader2,
   RefreshCw,
@@ -15,38 +17,55 @@ import {
 import {
   type AccountRequestItem,
   approveAccountRequest,
+  approveContentBatch,
   type AuthUser,
+  type ContentBatchDetail,
+  type ContentBatchSummary,
   createAdminUser,
   fetchAccountRequests,
   fetchAdminUsers,
+  fetchContentBatchDetail,
+  fetchContentBatches,
   rejectAccountRequest,
+  rejectContentBatch,
   resetAdminUserPassword,
   ROLE_LABELS,
+  updateAdminUserPlan,
   updateAdminUserRole,
   updateAdminUserStatus,
+  type UserPlan,
   type UserRole,
 } from '../utils/authClient';
+import { SKILL_LABELS } from '../types/jlpt';
 import { type WatermarkIdentity } from '../utils/watermark';
 import { WatermarkLayer } from './WatermarkLayer';
 
 interface AdminPanelViewProps {
   currentUser: AuthUser;
+  requireAdminApproval?: boolean;
   watermark?: WatermarkIdentity;
   onPendingCountChange?: (count: number) => void;
+  onBatchPublished?: () => void;
   onShowToast?: (message: string) => void;
 }
 
 export function AdminPanelView({
   currentUser,
+  requireAdminApproval = false,
   watermark,
   onPendingCountChange,
+  onBatchPublished,
   onShowToast,
 }: AdminPanelViewProps) {
-  const [activeTab, setActiveTab] = useState<'requests' | 'users'>('requests');
+  const [activeTab, setActiveTab] = useState<'requests' | 'batches' | 'users'>('batches');
   const [statusFilter, setStatusFilter] = useState<
     'pending_admin' | 'approved' | 'rejected' | 'all'
   >('pending_admin');
+  const [batchFilter, setBatchFilter] = useState<'draft' | 'approved' | 'rejected' | 'all'>('draft');
   const [requests, setRequests] = useState<AccountRequestItem[]>([]);
+  const [batches, setBatches] = useState<ContentBatchSummary[]>([]);
+  const [previewBatch, setPreviewBatch] = useState<ContentBatchDetail | null>(null);
+  const [batchNotes, setBatchNotes] = useState<Record<string, string>>({});
   const [users, setUsers] = useState<AuthUser[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -55,6 +74,9 @@ export function AdminPanelView({
   // Per-request approval role & note
   const [approveRoles, setApproveRoles] = useState<Record<string, 'member' | 'moderator'>>({});
   const [reviewNotes, setReviewNotes] = useState<Record<string, string>>({});
+
+  // Per-user plan expiry draft
+  const [planExpiryDrafts, setPlanExpiryDrafts] = useState<Record<string, string>>({});
 
   // Create user form
   const [showCreateForm, setShowCreateForm] = useState(false);
@@ -71,29 +93,29 @@ export function AdminPanelView({
     setLoading(true);
     setError(null);
     try {
-      const [reqs, userList] = await Promise.all([
+      const [reqs, batchList, userList, pendingReqs, draftBatches] = await Promise.all([
         fetchAccountRequests(statusFilter),
+        fetchContentBatches(batchFilter),
         fetchAdminUsers(),
+        fetchAccountRequests('pending_admin'),
+        fetchContentBatches('draft'),
       ]);
       setRequests(reqs);
+      setBatches(batchList);
       setUsers(userList);
-      if (statusFilter === 'pending_admin') {
-        onPendingCountChange?.(reqs.length);
-      } else {
-        onPendingCountChange?.(reqs.filter((r) => r.status === 'pending_admin').length);
-      }
+      onPendingCountChange?.(pendingReqs.length + draftBatches.length);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Không thể tải dữ liệu quản trị.');
     } finally {
       setLoading(false);
     }
-  }, [onPendingCountChange, statusFilter]);
+  }, [batchFilter, onPendingCountChange, statusFilter]);
 
   useEffect(() => {
     void loadData();
   }, [loadData]);
 
-  const handleApprove = async (reqItem: AccountRequestItem) => {
+  const handleApproveRequest = async (reqItem: AccountRequestItem) => {
     setBusyId(reqItem.id);
     setError(null);
     try {
@@ -111,7 +133,7 @@ export function AdminPanelView({
     }
   };
 
-  const handleReject = async (reqItem: AccountRequestItem) => {
+  const handleRejectRequest = async (reqItem: AccountRequestItem) => {
     setBusyId(reqItem.id);
     setError(null);
     try {
@@ -126,6 +148,56 @@ export function AdminPanelView({
     }
   };
 
+  const handlePreviewBatch = async (batchId: string) => {
+    setBusyId(`preview-${batchId}`);
+    setError(null);
+    try {
+      const detail = await fetchContentBatchDetail(batchId);
+      setPreviewBatch(detail);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Không thể tải chi tiết bản nháp.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleApproveBatch = async (batch: ContentBatchSummary) => {
+    setBusyId(batch.id);
+    setError(null);
+    try {
+      const note = batchNotes[batch.id]?.trim() || undefined;
+      const res = await approveContentBatch(batch.id, note);
+      if (previewBatch?.id === batch.id) {
+        setPreviewBatch(null);
+      }
+      onShowToast?.(`Đã phê duyệt & phát hành ${res.publishedCount} mục từ "${batch.title}".`);
+      onBatchPublished?.();
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Không thể phê duyệt bản nháp.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleRejectBatch = async (batch: ContentBatchSummary) => {
+    setBusyId(batch.id);
+    setError(null);
+    try {
+      const note = batchNotes[batch.id]?.trim() || undefined;
+      await rejectContentBatch(batch.id, note);
+      if (previewBatch?.id === batch.id) {
+        setPreviewBatch(null);
+      }
+      onShowToast?.(`Đã từ chối bản nháp "${batch.title}".`);
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Không thể từ chối bản nháp.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const handleChangeRole = async (userId: string, nextRole: UserRole) => {
     setBusyId(userId);
     setError(null);
@@ -135,6 +207,29 @@ export function AdminPanelView({
       onShowToast?.(`Đã cập nhật vai trò ${updated.email} → ${ROLE_LABELS[nextRole]}.`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Không thể đổi vai trò.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleChangePlan = async (user: AuthUser, nextPlan: UserPlan, expiryOverride?: string) => {
+    setBusyId(`plan-${user.id}`);
+    setError(null);
+    try {
+      const expiryRaw = expiryOverride ?? planExpiryDrafts[user.id] ?? user.planExpiresAt?.slice(0, 10) ?? '';
+      const updated = await updateAdminUserPlan(
+        user.id,
+        nextPlan,
+        nextPlan === 'pro' && expiryRaw ? expiryRaw : null
+      );
+      setUsers((prev) => prev.map((u) => (u.id === user.id ? updated : u)));
+      onShowToast?.(
+        `Đã cập nhật gói ${updated.email} → ${nextPlan.toUpperCase()}${
+          updated.planExpiresAt ? ` (đến ${new Date(updated.planExpiresAt).toLocaleDateString('vi-VN')})` : ''
+        }.`
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Không thể cập nhật gói tài khoản.');
     } finally {
       setBusyId(null);
     }
@@ -210,20 +305,25 @@ export function AdminPanelView({
 
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
         <div>
-          <div className="inline-flex items-center gap-1.5 text-xs font-medium text-indigo-jp mb-1">
-            <ShieldCheck className="w-4 h-4" />
-            <span>Khu vực quản trị hệ thống (Admin)</span>
+          <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-indigo-jp mb-1">
+            <span className="inline-flex items-center gap-1.5">
+              <ShieldCheck className="w-4 h-4" />
+              <span>Khu vực quản trị hệ thống (Admin)</span>
+            </span>
+            <span className="px-2 py-0.5 rounded-full bg-subtle border border-hairline text-[11px] text-ink-muted">
+              {requireAdminApproval ? 'Chế độ B2B: Chờ Admin duyệt' : 'Chế độ B2C: Tự kích hoạt OTP'}
+            </span>
           </div>
           <h1 className="text-xl sm:text-2xl font-semibold text-ink">
-            Duyệt đăng ký & Quản lý tài khoản
+            Duyệt nội dung, Đăng ký & Quản lý tài khoản
           </h1>
           <p className="text-sm text-ink-muted mt-1">
-            Xét duyệt yêu cầu đăng ký đã xác thực OTP, phân quyền 4 vai trò và quản lý trạng thái
-            người dùng.
+            Phê duyệt bản nháp JSON từ Moderator, quản lý hàng đợi đăng ký, phân quyền 4 vai trò và
+            nâng cấp gói Free/Pro.
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <div
             role="tablist"
             className="inline-flex items-center p-1 bg-subtle border border-hairline rounded-lg"
@@ -231,23 +331,37 @@ export function AdminPanelView({
             <button
               type="button"
               role="tab"
+              aria-selected={activeTab === 'batches'}
+              onClick={() => setActiveTab('batches')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer ${
+                activeTab === 'batches'
+                  ? 'bg-paper text-ink shadow-xs'
+                  : 'text-ink-muted hover:text-ink'
+              }`}
+            >
+              <FileJson className="w-3.5 h-3.5 text-indigo-jp" />
+              <span>Duyệt nhập liệu ({batches.length})</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
               aria-selected={activeTab === 'requests'}
               onClick={() => setActiveTab('requests')}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer ${
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer ${
                 activeTab === 'requests'
                   ? 'bg-paper text-ink shadow-xs'
                   : 'text-ink-muted hover:text-ink'
               }`}
             >
               <ClipboardList className="w-3.5 h-3.5 text-indigo-jp" />
-              <span>Hàng đợi duyệt ({requests.length})</span>
+              <span>Đăng ký ({requests.length})</span>
             </button>
             <button
               type="button"
               role="tab"
               aria-selected={activeTab === 'users'}
               onClick={() => setActiveTab('users')}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer ${
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer ${
                 activeTab === 'users'
                   ? 'bg-paper text-ink shadow-xs'
                   : 'text-ink-muted hover:text-ink'
@@ -278,6 +392,176 @@ export function AdminPanelView({
           <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
           <span>{error}</span>
         </div>
+      )}
+
+      {activeTab === 'batches' && (
+        <section className="bg-paper border border-hairline rounded-xl p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h2 className="text-base font-semibold text-ink">
+              Hàng đợi phê duyệt bản nháp JSON từ Moderator
+            </h2>
+            <div className="inline-flex items-center p-1 bg-subtle border border-hairline rounded-lg">
+              {(
+                [
+                  { id: 'draft', label: 'Chờ duyệt' },
+                  { id: 'approved', label: 'Đã phát hành' },
+                  { id: 'rejected', label: 'Từ chối' },
+                  { id: 'all', label: 'Tất cả' },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setBatchFilter(tab.id)}
+                  className={`px-2.5 py-1 text-xs font-medium rounded-md cursor-pointer ${
+                    batchFilter === tab.id
+                      ? 'bg-paper text-ink shadow-xs'
+                      : 'text-ink-muted hover:text-ink'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {loading ? (
+            <div className="py-10 flex items-center justify-center gap-2 text-xs text-ink-muted">
+              <Loader2 className="w-4 h-4 animate-spin" />
+              <span>Đang tải bản nháp...</span>
+            </div>
+          ) : batches.length === 0 ? (
+            <div className="py-10 text-center text-xs text-ink-muted">
+              Không có bản nháp JSON nào trong mục này.
+            </div>
+          ) : (
+            <div className="divide-y divide-hairline">
+              {batches.map((batch) => {
+                const isBusy = busyId === batch.id;
+                return (
+                  <div
+                    key={batch.id}
+                    className="py-4 first:pt-0 last:pb-0 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
+                  >
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm font-semibold text-ink">{batch.title}</span>
+                        <span className="text-xs text-indigo-jp font-medium">
+                          {SKILL_LABELS[batch.defaultSkill]} · {batch.itemCount} mục
+                        </span>
+                        <span
+                          className={`text-[11px] font-medium px-2 py-0.5 rounded-full ${
+                            batch.status === 'draft'
+                              ? 'bg-ochre/15 text-ochre'
+                              : batch.status === 'approved'
+                                ? 'bg-pine/15 text-pine'
+                                : 'bg-hanko/15 text-hanko'
+                          }`}
+                        >
+                          {batch.status === 'draft'
+                            ? 'Chờ duyệt'
+                            : batch.status === 'approved'
+                              ? 'Đã phát hành'
+                              : 'Đã từ chối'}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-ink-muted">
+                        Người gửi: {batch.submittedByEmail || batch.submittedBy} · Lúc:{' '}
+                        {new Date(batch.createdAt).toLocaleString('vi-VN')}
+                        {batch.reviewNote ? ` · Ghi chú: ${batch.reviewNote}` : ''}
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={busyId === `preview-${batch.id}`}
+                        onClick={() => void handlePreviewBatch(batch.id)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-ink bg-subtle hover:bg-surface-hover border border-hairline rounded-md cursor-pointer"
+                      >
+                        <Eye className="w-3.5 h-3.5 text-indigo-jp" />
+                        <span>Xem trước</span>
+                      </button>
+
+                      {batch.status === 'draft' && (
+                        <>
+                          <input
+                            type="text"
+                            value={batchNotes[batch.id] ?? ''}
+                            onChange={(e) =>
+                              setBatchNotes((prev) => ({ ...prev, [batch.id]: e.target.value }))
+                            }
+                            placeholder="Ghi chú duyệt/từ chối..."
+                            className="px-2.5 py-1.5 text-xs bg-subtle border border-hairline rounded-md text-ink w-44"
+                          />
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void handleApproveBatch(batch)}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-white bg-pine hover:opacity-90 disabled:opacity-50 rounded-md cursor-pointer"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            <span>Phê duyệt & Phát hành</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void handleRejectBatch(batch)}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-hanko bg-hanko/10 hover:bg-hanko/20 border border-hanko/30 disabled:opacity-50 rounded-md cursor-pointer"
+                          >
+                            <UserX className="w-3.5 h-3.5" />
+                            <span>Từ chối</span>
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {previewBatch && (
+            <div className="mt-4 p-4 rounded-lg bg-subtle border border-hairline space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-xs font-semibold text-ink">
+                  Xem trước: {previewBatch.title} (hiển thị tối đa 15/{previewBatch.items.length} mục)
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setPreviewBatch(null)}
+                  className="text-xs text-ink-muted hover:text-ink cursor-pointer"
+                >
+                  Đóng xem trước
+                </button>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-hairline text-ink-muted">
+                      <th className="py-1.5 px-2">Kỹ năng</th>
+                      <th className="py-1.5 px-2">Từ gốc</th>
+                      <th className="py-1.5 px-2">Cách đọc</th>
+                      <th className="py-1.5 px-2">Nghĩa tiếng Việt</th>
+                      <th className="py-1.5 px-2">Chủ đề</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-hairline">
+                    {previewBatch.items.slice(0, 15).map((it, idx) => (
+                      <tr key={`${it.skill}-${it.term}-${idx}`}>
+                        <td className="py-1.5 px-2">{SKILL_LABELS[it.skill]}</td>
+                        <td className="py-1.5 px-2 font-jp font-semibold text-ink">{it.term}</td>
+                        <td className="py-1.5 px-2 font-jp text-indigo-jp">{it.reading}</td>
+                        <td className="py-1.5 px-2 text-ink">{it.meaning}</td>
+                        <td className="py-1.5 px-2 text-ink-muted">{it.topic}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </section>
       )}
 
       {activeTab === 'requests' && (
@@ -388,7 +672,7 @@ export function AdminPanelView({
                         <button
                           type="button"
                           disabled={isBusy}
-                          onClick={() => void handleApprove(item)}
+                          onClick={() => void handleApproveRequest(item)}
                           className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-white bg-pine hover:opacity-90 disabled:opacity-50 rounded-md cursor-pointer"
                         >
                           <CheckCircle2 className="w-3.5 h-3.5" />
@@ -398,7 +682,7 @@ export function AdminPanelView({
                         <button
                           type="button"
                           disabled={isBusy}
-                          onClick={() => void handleReject(item)}
+                          onClick={() => void handleRejectRequest(item)}
                           className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-hanko bg-hanko/10 hover:bg-hanko/20 border border-hanko/30 disabled:opacity-50 rounded-md cursor-pointer"
                         >
                           <UserX className="w-3.5 h-3.5" />
@@ -417,7 +701,9 @@ export function AdminPanelView({
       {activeTab === 'users' && (
         <section className="bg-paper border border-hairline rounded-xl p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <h2 className="text-base font-semibold text-ink">Quản lý tài khoản & phân quyền</h2>
+            <h2 className="text-base font-semibold text-ink">
+              Quản lý tài khoản, vai trò & gói Free/Pro
+            </h2>
             <button
               type="button"
               onClick={() => setShowCreateForm((prev) => !prev)}
@@ -527,6 +813,7 @@ export function AdminPanelView({
                 <tr className="border-b border-hairline bg-subtle text-ink-muted">
                   <th className="py-2.5 px-3">Người dùng</th>
                   <th className="py-2.5 px-3">Vai trò</th>
+                  <th className="py-2.5 px-3">Gói & Hạn dùng</th>
                   <th className="py-2.5 px-3">Trạng thái</th>
                   <th className="py-2.5 px-3 text-right">Thao tác</th>
                 </tr>
@@ -534,7 +821,9 @@ export function AdminPanelView({
               <tbody className="divide-y divide-hairline">
                 {users.map((u) => {
                   const isSelf = u.id === currentUser.id;
-                  const isBusy = busyId === u.id;
+                  const isBusy = busyId === u.id || busyId === `plan-${u.id}`;
+                  const expiryValue =
+                    planExpiryDrafts[u.id] ?? (u.planExpiresAt ? u.planExpiresAt.slice(0, 10) : '');
                   return (
                     <tr key={u.id}>
                       <td className="py-3 px-3">
@@ -553,6 +842,35 @@ export function AdminPanelView({
                           <option value="moderator">moderator</option>
                           <option value="admin">admin</option>
                         </select>
+                      </td>
+                      <td className="py-3 px-3">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <select
+                            aria-label={`Gói của ${u.email}`}
+                            disabled={isBusy}
+                            value={u.plan}
+                            onChange={(e) =>
+                              void handleChangePlan(u, e.target.value as UserPlan)
+                            }
+                            className="px-2 py-1 text-xs bg-subtle border border-hairline rounded-md text-ink disabled:opacity-50"
+                          >
+                            <option value="free">FREE</option>
+                            <option value="pro">PRO</option>
+                          </select>
+                          {u.plan === 'pro' && (
+                            <input
+                              type="date"
+                              aria-label={`Hạn gói Pro của ${u.email}`}
+                              value={expiryValue}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setPlanExpiryDrafts((prev) => ({ ...prev, [u.id]: val }));
+                                void handleChangePlan(u, 'pro', val);
+                              }}
+                              className="px-2 py-1 text-[11px] font-mono bg-subtle border border-hairline rounded-md text-ink"
+                            />
+                          )}
+                        </div>
                       </td>
                       <td className="py-3 px-3">
                         <span

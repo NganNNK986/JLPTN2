@@ -27,6 +27,7 @@ interface LoginModalProps {
   open: boolean;
   reason?: string | null;
   isOffline?: boolean;
+  requireAdminApproval?: boolean;
   onClose: () => void;
   onSwitchToRegister?: () => void;
   onLoginSuccess: (result: { user: AuthUser; sessionCode: string }) => void;
@@ -36,6 +37,7 @@ export function LoginModal({
   open,
   reason,
   isOffline = false,
+  requireAdminApproval = false,
   onClose,
   onSwitchToRegister,
   onLoginSuccess,
@@ -190,7 +192,9 @@ export function LoginModal({
                 onClick={onSwitchToRegister}
                 className="w-full rounded-lg border border-hairline bg-washi hover:bg-surface-hover px-4 py-2 text-xs font-medium text-indigo-jp transition-colors cursor-pointer"
               >
-                Chưa có tài khoản? Đăng ký chờ duyệt
+                {requireAdminApproval
+                  ? 'Chưa có tài khoản? Đăng ký chờ duyệt'
+                  : 'Chưa có tài khoản? Đăng ký miễn phí'}
               </button>
             )}
           </div>
@@ -202,16 +206,29 @@ export function LoginModal({
 
 interface RegisterModalProps {
   open: boolean;
+  requireAdminApproval?: boolean;
+  otpResendCooldownSeconds?: number;
   onClose: () => void;
   onSwitchToLogin: () => void;
+  onInstantRegisterSuccess?: (result: { user: AuthUser; sessionCode: string }) => void;
 }
 
-export function RegisterModal({ open, onClose, onSwitchToLogin }: RegisterModalProps) {
+export function RegisterModal({
+  open,
+  requireAdminApproval = false,
+  otpResendCooldownSeconds = 60,
+  onClose,
+  onSwitchToLogin,
+  onInstantRegisterSuccess,
+}: RegisterModalProps) {
   const [step, setStep] = useState<'form' | 'otp' | 'pending'>('form');
   const [email, setEmail] = useState('');
   const [fullName, setFullName] = useState('');
   const [phone, setPhone] = useState('');
+  const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
   const [otp, setOtp] = useState('');
+  const [resendCooldown, setResendCooldown] = useState(0);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [infoMessage, setInfoMessage] = useState<string | null>(null);
@@ -220,10 +237,21 @@ export function RegisterModal({ open, onClose, onSwitchToLogin }: RegisterModalP
     if (open) {
       setStep('form');
       setOtp('');
+      setPassword('');
+      setConfirmPassword('');
+      setResendCooldown(0);
       setError(null);
       setInfoMessage(null);
     }
   }, [open]);
+
+  useEffect(() => {
+    if (resendCooldown <= 0) return;
+    const timer = window.setInterval(() => {
+      setResendCooldown((prev) => (prev > 1 ? prev - 1 : 0));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [resendCooldown]);
 
   if (!open) {
     return null;
@@ -231,13 +259,30 @@ export function RegisterModal({ open, onClose, onSwitchToLogin }: RegisterModalP
 
   const handleRequestOtp = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!requireAdminApproval) {
+      if (password.length < 8) {
+        setError('Mật khẩu phải có tối thiểu 8 ký tự.');
+        return;
+      }
+      if (password !== confirmPassword) {
+        setError('Xác nhận mật khẩu không khớp.');
+        return;
+      }
+    }
+
     setIsSubmitting(true);
     setError(null);
     setInfoMessage(null);
     try {
-      const res = await requestRegistrationOtp({ email, fullName, phone });
+      const res = await requestRegistrationOtp({
+        email,
+        fullName,
+        phone,
+        password: requireAdminApproval ? undefined : password,
+      });
       setEmail(res.email);
       setInfoMessage(res.message);
+      setResendCooldown(res.cooldownSeconds || otpResendCooldownSeconds);
       setStep('otp');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Không thể gửi mã OTP.');
@@ -252,6 +297,12 @@ export function RegisterModal({ open, onClose, onSwitchToLogin }: RegisterModalP
     setError(null);
     try {
       const res = await verifyRegistrationOtp({ email, otp });
+      if (res.mode === 'instant') {
+        setPassword('');
+        setConfirmPassword('');
+        onInstantRegisterSuccess?.({ user: res.user, sessionCode: res.sessionCode });
+        return;
+      }
       setInfoMessage(res.message);
       setStep('pending');
     } catch (err) {
@@ -262,11 +313,18 @@ export function RegisterModal({ open, onClose, onSwitchToLogin }: RegisterModalP
   };
 
   const handleResendOtp = async () => {
+    if (resendCooldown > 0) return;
     setIsSubmitting(true);
     setError(null);
     setInfoMessage(null);
     try {
-      const res = await requestRegistrationOtp({ email, fullName, phone });
+      const res = await requestRegistrationOtp({
+        email,
+        fullName,
+        phone,
+        password: requireAdminApproval ? undefined : password,
+      });
+      setResendCooldown(res.cooldownSeconds || otpResendCooldownSeconds);
       setInfoMessage(`Đã gửi lại mã OTP tới ${res.email}.`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Không thể gửi lại mã OTP.');
@@ -324,8 +382,9 @@ export function RegisterModal({ open, onClose, onSwitchToLogin }: RegisterModalP
           {step === 'form' && (
             <form onSubmit={handleRequestOtp} className="space-y-3.5">
               <p className="text-xs text-ink-muted leading-relaxed">
-                Bước 1/2: Nhập thông tin cá nhân để nhận mã OTP xác thực email. Sau khi xác thực,
-                yêu cầu sẽ được chuyển tới quản trị viên duyệt.
+                {requireAdminApproval
+                  ? 'Bước 1/2: Nhập thông tin cá nhân để nhận mã OTP xác thực email. Sau khi xác thực, yêu cầu sẽ được chuyển tới quản trị viên duyệt.'
+                  : 'Bước 1/2: Nhập thông tin & mật khẩu cá nhân để nhận mã OTP 6 chữ số. Xác thực xong sẽ kích hoạt tài khoản Free ngay lập tức.'}
               </p>
 
               <div className="space-y-1">
@@ -358,6 +417,46 @@ export function RegisterModal({ open, onClose, onSwitchToLogin }: RegisterModalP
                   className="w-full rounded-lg border border-hairline bg-washi px-3 py-2 text-sm text-ink placeholder:text-ink-muted/60 focus:outline-2 focus:outline-indigo-jp"
                 />
               </div>
+
+              {!requireAdminApproval && (
+                <>
+                  <div className="space-y-1">
+                    <label htmlFor="reg-password" className="block text-xs font-medium text-ink">
+                      Mật khẩu (tối thiểu 8 ký tự) *
+                    </label>
+                    <input
+                      id="reg-password"
+                      type="password"
+                      required
+                      minLength={8}
+                      autoComplete="new-password"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder="••••••••"
+                      className="w-full rounded-lg border border-hairline bg-washi px-3 py-2 text-sm text-ink placeholder:text-ink-muted/60 focus:outline-2 focus:outline-indigo-jp"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label
+                      htmlFor="reg-confirm-password"
+                      className="block text-xs font-medium text-ink"
+                    >
+                      Xác nhận mật khẩu *
+                    </label>
+                    <input
+                      id="reg-confirm-password"
+                      type="password"
+                      required
+                      minLength={8}
+                      autoComplete="new-password"
+                      value={confirmPassword}
+                      onChange={(e) => setConfirmPassword(e.target.value)}
+                      placeholder="••••••••"
+                      className="w-full rounded-lg border border-hairline bg-washi px-3 py-2 text-sm text-ink placeholder:text-ink-muted/60 focus:outline-2 focus:outline-indigo-jp"
+                    />
+                  </div>
+                </>
+              )}
 
               <div className="space-y-1">
                 <label htmlFor="reg-phone" className="block text-xs font-medium text-ink">
@@ -425,7 +524,13 @@ export function RegisterModal({ open, onClose, onSwitchToLogin }: RegisterModalP
                   className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-indigo-jp hover:bg-indigo-jp-hover disabled:opacity-60 px-4 py-2.5 text-sm font-medium text-white transition-colors cursor-pointer"
                 >
                   {isSubmitting && <Loader2 className="w-4 h-4 animate-spin" />}
-                  <span>{isSubmitting ? 'Đang xác thực...' : 'Xác thực OTP & gửi yêu cầu'}</span>
+                  <span>
+                    {isSubmitting
+                      ? 'Đang xác thực...'
+                      : requireAdminApproval
+                        ? 'Xác thực OTP & gửi yêu cầu'
+                        : 'Xác thực OTP & kích hoạt ngay'}
+                  </span>
                 </button>
 
                 <div className="flex items-center justify-between gap-2 text-xs">
@@ -438,11 +543,11 @@ export function RegisterModal({ open, onClose, onSwitchToLogin }: RegisterModalP
                   </button>
                   <button
                     type="button"
-                    disabled={isSubmitting}
+                    disabled={isSubmitting || resendCooldown > 0}
                     onClick={() => void handleResendOtp()}
-                    className="text-indigo-jp hover:underline disabled:opacity-50 cursor-pointer"
+                    className="text-indigo-jp hover:underline disabled:opacity-50 cursor-pointer tabular-nums"
                   >
-                    Gửi lại mã OTP
+                    {resendCooldown > 0 ? `Gửi lại sau ${resendCooldown}s` : 'Gửi lại mã OTP'}
                   </button>
                 </div>
               </div>

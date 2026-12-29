@@ -19,11 +19,13 @@
     "@google/genai": "^3.8.0",
     "dotenv": "^17.2.3",
     "express": "^4.21.2",
+    "nodemailer": "^11.4.1",
     "pg": "^8.23.1"
   },
   "devDependencies": {
     "@types/express": "^4.17.21",
     "@types/node": "^22.14.0",
+    "@types/nodemailer": "^8.0.2",
     "@types/pg": "^8.23.1",
     "tsx": "^4.21.0",
     "typescript": "^7.0.2"

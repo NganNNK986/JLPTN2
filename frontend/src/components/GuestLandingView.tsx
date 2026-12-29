@@ -14,6 +14,7 @@ import { WatermarkLayer } from './WatermarkLayer';
 
 interface GuestLandingViewProps {
   watermark?: WatermarkIdentity;
+  requireAdminApproval?: boolean;
   onOpenLogin: () => void;
   onOpenRegister: () => void;
 }
@@ -65,6 +66,7 @@ const SAMPLE_PREVIEW_CARDS = [
 
 export function GuestLandingView({
   watermark,
+  requireAdminApproval = false,
   onOpenLogin,
   onOpenRegister,
 }: GuestLandingViewProps) {
@@ -126,41 +128,76 @@ export function GuestLandingView({
             </p>
           </div>
 
-          {/* Right: Registration & Approval Workflow Summary */}
+          {/* Right: Registration Workflow Summary (B2C instant vs B2B approval) */}
           <div className="lg:col-span-5 bg-subtle/70 border border-hairline rounded-xl p-5 sm:p-6 space-y-4">
             <h2 className="text-sm font-semibold text-ink">
-              Quy trình cấp tài khoản thành viên (3 bước)
+              {requireAdminApproval
+                ? 'Quy trình cấp tài khoản thành viên (3 bước)'
+                : 'Bắt đầu học miễn phí trong 3 bước'}
             </h2>
-            <ol className="space-y-3 text-xs text-ink-muted">
-              <li className="flex items-start gap-2.5">
-                <span className="w-5 h-5 rounded-full bg-indigo-jp text-white font-mono text-[11px] flex items-center justify-center shrink-0 mt-0.5">
-                  1
-                </span>
-                <span>
-                  <strong className="text-ink">Đăng ký & xác thực OTP email:</strong> Nhập email, họ
-                  tên (và SĐT tùy chọn), sau đó xác nhận mã OTP 6 chữ số gửi tới hộp thư.
-                </span>
-              </li>
-              <li className="flex items-start gap-2.5">
-                <span className="w-5 h-5 rounded-full bg-indigo-jp text-white font-mono text-[11px] flex items-center justify-center shrink-0 mt-0.5">
-                  2
-                </span>
-                <span>
-                  <strong className="text-ink">Quản trị viên xét duyệt:</strong> Yêu cầu được đưa
-                  vào hàng đợi <code className="font-mono">pending_admin</code> để Admin phê duyệt.
-                </span>
-              </li>
-              <li className="flex items-start gap-2.5">
-                <span className="w-5 h-5 rounded-full bg-indigo-jp text-white font-mono text-[11px] flex items-center justify-center shrink-0 mt-0.5">
-                  3
-                </span>
-                <span>
-                  <strong className="text-ink">Nhận mật khẩu & bắt đầu học:</strong> Hệ thống gửi
-                  mật khẩu tạm thời qua email. Bạn đăng nhập, đổi mật khẩu cá nhân và mở khóa toàn
-                  bộ lộ trình N2.
-                </span>
-              </li>
-            </ol>
+            {requireAdminApproval ? (
+              <ol className="space-y-3 text-xs text-ink-muted">
+                <li className="flex items-start gap-2.5">
+                  <span className="w-5 h-5 rounded-full bg-indigo-jp text-white font-mono text-[11px] flex items-center justify-center shrink-0 mt-0.5">
+                    1
+                  </span>
+                  <span>
+                    <strong className="text-ink">Đăng ký & xác thực OTP email:</strong> Nhập email, họ
+                    tên (và SĐT tùy chọn), sau đó xác nhận mã OTP 6 chữ số gửi tới hộp thư.
+                  </span>
+                </li>
+                <li className="flex items-start gap-2.5">
+                  <span className="w-5 h-5 rounded-full bg-indigo-jp text-white font-mono text-[11px] flex items-center justify-center shrink-0 mt-0.5">
+                    2
+                  </span>
+                  <span>
+                    <strong className="text-ink">Quản trị viên xét duyệt:</strong> Yêu cầu được đưa
+                    vào hàng đợi <code className="font-mono">pending_admin</code> để Admin phê duyệt.
+                  </span>
+                </li>
+                <li className="flex items-start gap-2.5">
+                  <span className="w-5 h-5 rounded-full bg-indigo-jp text-white font-mono text-[11px] flex items-center justify-center shrink-0 mt-0.5">
+                    3
+                  </span>
+                  <span>
+                    <strong className="text-ink">Nhận mật khẩu & bắt đầu học:</strong> Hệ thống gửi
+                    mật khẩu tạm thời qua email. Bạn đăng nhập, đổi mật khẩu cá nhân và mở khóa toàn
+                    bộ lộ trình N2.
+                  </span>
+                </li>
+              </ol>
+            ) : (
+              <ol className="space-y-3 text-xs text-ink-muted">
+                <li className="flex items-start gap-2.5">
+                  <span className="w-5 h-5 rounded-full bg-indigo-jp text-white font-mono text-[11px] flex items-center justify-center shrink-0 mt-0.5">
+                    1
+                  </span>
+                  <span>
+                    <strong className="text-ink">Đăng ký Email & mật khẩu:</strong> Nhập email, họ
+                    tên, mật khẩu cá nhân (và SĐT tùy chọn).
+                  </span>
+                </li>
+                <li className="flex items-start gap-2.5">
+                  <span className="w-5 h-5 rounded-full bg-indigo-jp text-white font-mono text-[11px] flex items-center justify-center shrink-0 mt-0.5">
+                    2
+                  </span>
+                  <span>
+                    <strong className="text-ink">Xác thực OTP 6 chữ số qua email:</strong> Nhập mã
+                    OTP gửi tới hộp thư để xác minh chính chủ.
+                  </span>
+                </li>
+                <li className="flex items-start gap-2.5">
+                  <span className="w-5 h-5 rounded-full bg-indigo-jp text-white font-mono text-[11px] flex items-center justify-center shrink-0 mt-0.5">
+                    3
+                  </span>
+                  <span>
+                    <strong className="text-ink">Kích hoạt ngay tài khoản Free:</strong> Tự động
+                    đăng nhập vào Dashboard JLPT N2 (0/1.000 Kanji · 0/6.000 Từ vựng · 0/200 Ngữ
+                    pháp) và bắt đầu ôn tập ngay lập tức.
+                  </span>
+                </li>
+              </ol>
+            )}
           </div>
         </div>
       </section>

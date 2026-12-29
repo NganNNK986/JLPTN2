@@ -25,6 +25,24 @@ interface ContentItemRow {
   created_at: Date | string;
 }
 
+interface ContentBatchRow {
+  id: string;
+  title: string;
+  default_skill: 'kanji' | 'vocab' | 'grammar';
+  status: 'draft' | 'approved' | 'rejected';
+  item_count: number;
+  skipped_invalid: number;
+  items_json: unknown;
+  submitted_by: string;
+  submitted_by_email?: string | null;
+  reviewed_by: string | null;
+  review_note: string | null;
+  created_at: Date | string;
+  updated_at?: Date | string;
+  reviewed_at: Date | string | null;
+  published_at: Date | string | null;
+}
+
 interface NormalizedImportItem {
   skill: 'kanji' | 'vocab' | 'grammar';
   topic: string;
@@ -39,6 +57,10 @@ interface NormalizedImportItem {
   blankSentence: string | null;
   blankAnswer: string | null;
   blankDistractors: string[] | null;
+}
+
+function toIso(val: Date | string | null | undefined): string | null {
+  return !val ? null : val instanceof Date ? val.toISOString() : String(val);
 }
 
 function mapSkill(raw: unknown, fallback: 'kanji' | 'vocab' | 'grammar'): 'kanji' | 'vocab' | 'grammar' {
@@ -103,7 +125,14 @@ function normalizeEntry(
 
 function extractImportItems(
   body: unknown
-): { items: NormalizedImportItem[]; skippedInvalid: number } | { error: string } {
+):
+  | {
+      title: string;
+      defaultSkill: 'kanji' | 'vocab' | 'grammar';
+      items: NormalizedImportItem[];
+      skippedInvalid: number;
+    }
+  | { error: string } {
   if (!body || typeof body !== 'object') {
     return { error: 'Dữ liệu JSON nhập liệu không hợp lệ.' };
   }
@@ -117,6 +146,10 @@ function extractImportItems(
     typeof record.defaultTopic === 'string' && record.defaultTopic.trim()
       ? record.defaultTopic.trim().slice(0, 160)
       : 'Kho nội dung Moderator';
+  const title =
+    typeof record.title === 'string' && record.title.trim()
+      ? record.title.trim().slice(0, 160)
+      : defaultTopic;
 
   const normalized: NormalizedImportItem[] = [];
   let skippedInvalid = 0;
@@ -161,7 +194,7 @@ function extractImportItems(
     return { error: `Số lượng mục nhập vượt quá giới hạn ${MAX_IMPORT_ITEMS} mục/lần.` };
   }
 
-  return { items: normalized, skippedInvalid };
+  return { title, defaultSkill, items: normalized, skippedInvalid };
 }
 
 function toDto(row: ContentItemRow) {
@@ -191,12 +224,46 @@ function toDto(row: ContentItemRow) {
   };
 }
 
+function parseBatchItems(raw: unknown): NormalizedImportItem[] {
+  if (Array.isArray(raw)) {
+    return raw as NormalizedImportItem[];
+  }
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? (parsed as NormalizedImportItem[]) : [];
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
+
+function toBatchSummaryDto(row: ContentBatchRow) {
+  return {
+    id: row.id,
+    title: row.title,
+    defaultSkill: row.default_skill,
+    status: row.status,
+    itemCount: Number(row.item_count) || 0,
+    skippedInvalid: Number(row.skipped_invalid) || 0,
+    submittedBy: row.submitted_by,
+    submittedByEmail: row.submitted_by_email ?? null,
+    reviewedBy: row.reviewed_by ?? null,
+    reviewNote: row.review_note ?? null,
+    createdAt: toIso(row.created_at) ?? new Date().toISOString(),
+    reviewedAt: toIso(row.reviewed_at),
+    publishedAt: toIso(row.published_at),
+  };
+}
+
 export function createContentRouter(
   getDb: () => DbQueryable | null,
   requireRole: (...roles: UserRole[]) => express.RequestHandler
 ): express.Router {
   const router = express.Router();
 
+  // Published content readable by all authenticated roles (member | moderator | admin)
   router.get('/', async (_req, res) => {
     try {
       const db = getDb();
@@ -221,7 +288,36 @@ export function createContentRouter(
     }
   });
 
-  router.post('/import', requireRole('moderator', 'admin'), async (req, res) => {
+  // Export published content JSON (moderator | admin only; member -> 403)
+  router.get('/export', requireRole('moderator', 'admin'), async (_req, res) => {
+    try {
+      const db = getDb();
+      if (!db) {
+        res.status(503).json({ error: 'Cơ sở dữ liệu tạm thời không khả dụng.' });
+        return;
+      }
+
+      const result = await db.query<ContentItemRow>(
+        `SELECT id, skill, topic, term, reading, han_viet, meaning, example_jp, example_reading, example_vi, distinction_tip, blank_sentence, blank_answer, blank_distractors, created_at
+         FROM content_items
+         ORDER BY created_at DESC
+         LIMIT 5000`
+      );
+
+      const items = result.rows.map(toDto);
+      res.status(200).json({
+        exportedAt: new Date().toISOString(),
+        count: items.length,
+        items,
+      });
+    } catch (err) {
+      console.error('[Content GET /api/content/export Error]', sanitizeErrorMessage(err));
+      res.status(503).json({ error: 'Không thể xuất dữ liệu học liệu lúc này.' });
+    }
+  });
+
+  // Shared draft batch submission handler (NO direct publish shortcut bypassing Admin approval)
+  const handleSubmitDraftBatch: express.RequestHandler = async (req, res) => {
     try {
       const extracted = extractImportItems(req.body);
       if ('error' in extracted) {
@@ -235,8 +331,205 @@ export function createContentRouter(
         return;
       }
 
-      const upserted: ContentItemRow[] = [];
-      for (const item of extracted.items) {
+      const batchId = crypto.randomUUID();
+      const inserted = await db.query<ContentBatchRow>(
+        `INSERT INTO content_batches (
+           id, title, default_skill, status, item_count, skipped_invalid, items_json, submitted_by
+         ) VALUES ($1, $2, $3, 'draft', $4, $5, $6::jsonb, $7)
+         RETURNING id, title, default_skill, status, item_count, skipped_invalid, items_json, submitted_by, reviewed_by, review_note, created_at, reviewed_at, published_at`,
+        [
+          batchId,
+          extracted.title,
+          extracted.defaultSkill,
+          extracted.items.length,
+          extracted.skippedInvalid,
+          JSON.stringify(extracted.items),
+          req.user!.id,
+        ]
+      );
+
+      const batch = inserted.rows[0];
+      const skillBreakdown = extracted.items.reduce(
+        (acc, item) => {
+          acc[item.skill]++;
+          return acc;
+        },
+        { kanji: 0, vocab: 0, grammar: 0 }
+      );
+
+      await writeAuditLog(db, {
+        actorUserId: req.user!.id,
+        targetUserId: null,
+        action: 'content.batch.submit',
+        outcome: 'success',
+        ipAddress: getClientIp(req),
+        userAgent: getUserAgent(req),
+        metadata: {
+          batchId,
+          role: req.user!.role,
+          itemCount: extracted.items.length,
+          skippedInvalid: extracted.skippedInvalid,
+          skillBreakdown,
+        },
+      });
+
+      res.status(201).json({
+        ok: true,
+        status: 'draft',
+        batch: {
+          ...toBatchSummaryDto(batch),
+          submittedByEmail: req.user!.email,
+        },
+        skillBreakdown,
+        importedCount: extracted.items.length,
+        skippedInvalid: extracted.skippedInvalid,
+        message: 'Đã lưu bản nháp JSON thành công và gửi chờ quản trị viên phê duyệt.',
+      });
+    } catch (err) {
+      console.error('[Content POST /batches Error]', sanitizeErrorMessage(err));
+      res.status(503).json({ error: 'Không thể lưu bản nháp JSON lúc này.' });
+    }
+  };
+
+  router.post('/batches', requireRole('moderator', 'admin'), handleSubmitDraftBatch);
+  router.post('/import', requireRole('moderator', 'admin'), handleSubmitDraftBatch);
+
+  // List draft/approved/rejected batches (admin sees all; moderator sees own batches)
+  router.get('/batches', requireRole('moderator', 'admin'), async (req, res) => {
+    try {
+      const db = getDb();
+      if (!db) {
+        res.status(503).json({ error: 'Cơ sở dữ liệu tạm thời không khả dụng.' });
+        return;
+      }
+
+      const statusParam = typeof req.query.status === 'string' ? req.query.status.trim() : 'all';
+      const validStatuses = new Set(['draft', 'approved', 'rejected']);
+      const isAdmin = req.user!.role === 'admin';
+
+      let result;
+      if (isAdmin) {
+        result = validStatuses.has(statusParam)
+          ? await db.query<ContentBatchRow>(
+              `SELECT b.id, b.title, b.default_skill, b.status, b.item_count, b.skipped_invalid, b.submitted_by, u.email AS submitted_by_email, b.reviewed_by, b.review_note, b.created_at, b.reviewed_at, b.published_at
+               FROM content_batches b
+               LEFT JOIN users u ON u.id = b.submitted_by
+               WHERE b.status = $1
+               ORDER BY b.created_at DESC`,
+              [statusParam]
+            )
+          : await db.query<ContentBatchRow>(
+              `SELECT b.id, b.title, b.default_skill, b.status, b.item_count, b.skipped_invalid, b.submitted_by, u.email AS submitted_by_email, b.reviewed_by, b.review_note, b.created_at, b.reviewed_at, b.published_at
+               FROM content_batches b
+               LEFT JOIN users u ON u.id = b.submitted_by
+               ORDER BY b.created_at DESC`
+            );
+      } else {
+        result = validStatuses.has(statusParam)
+          ? await db.query<ContentBatchRow>(
+              `SELECT b.id, b.title, b.default_skill, b.status, b.item_count, b.skipped_invalid, b.submitted_by, u.email AS submitted_by_email, b.reviewed_by, b.review_note, b.created_at, b.reviewed_at, b.published_at
+               FROM content_batches b
+               LEFT JOIN users u ON u.id = b.submitted_by
+               WHERE b.submitted_by = $1 AND b.status = $2
+               ORDER BY b.created_at DESC`,
+              [req.user!.id, statusParam]
+            )
+          : await db.query<ContentBatchRow>(
+              `SELECT b.id, b.title, b.default_skill, b.status, b.item_count, b.skipped_invalid, b.submitted_by, u.email AS submitted_by_email, b.reviewed_by, b.review_note, b.created_at, b.reviewed_at, b.published_at
+               FROM content_batches b
+               LEFT JOIN users u ON u.id = b.submitted_by
+               WHERE b.submitted_by = $1
+               ORDER BY b.created_at DESC`,
+              [req.user!.id]
+            );
+      }
+
+      res.status(200).json({
+        batches: result.rows.map(toBatchSummaryDto),
+      });
+    } catch (err) {
+      console.error('[Content GET /batches Error]', sanitizeErrorMessage(err));
+      res.status(503).json({ error: 'Không thể tải danh sách bản nháp nhập liệu.' });
+    }
+  });
+
+  // Get batch detail with preview items
+  router.get('/batches/:id', requireRole('moderator', 'admin'), async (req, res) => {
+    try {
+      const db = getDb();
+      if (!db) {
+        res.status(503).json({ error: 'Cơ sở dữ liệu tạm thời không khả dụng.' });
+        return;
+      }
+
+      const found = await db.query<ContentBatchRow>(
+        `SELECT b.id, b.title, b.default_skill, b.status, b.item_count, b.skipped_invalid, b.items_json, b.submitted_by, u.email AS submitted_by_email, b.reviewed_by, b.review_note, b.created_at, b.reviewed_at, b.published_at
+         FROM content_batches b
+         LEFT JOIN users u ON u.id = b.submitted_by
+         WHERE b.id = $1
+         LIMIT 1`,
+        [req.params.id]
+      );
+
+      if (found.rows.length === 0) {
+        res.status(404).json({ error: 'Không tìm thấy bản nháp nhập liệu.' });
+        return;
+      }
+
+      const batch = found.rows[0];
+      if (req.user!.role !== 'admin' && batch.submitted_by !== req.user!.id) {
+        res.status(403).json({ error: 'Bạn không có quyền xem bản nháp của người khác.' });
+        return;
+      }
+
+      res.status(200).json({
+        batch: {
+          ...toBatchSummaryDto(batch),
+          items: parseBatchItems(batch.items_json),
+        },
+      });
+    } catch (err) {
+      console.error('[Content GET /batches/:id Error]', sanitizeErrorMessage(err));
+      res.status(503).json({ error: 'Không thể tải chi tiết bản nháp.' });
+    }
+  });
+
+  // Admin approves draft batch -> upserts items into published content_items
+  router.post('/batches/:id/approve', requireRole('admin'), async (req, res) => {
+    try {
+      const batchId = req.params.id;
+      const body = (req.body ?? {}) as { note?: unknown };
+      const reviewNote =
+        typeof body.note === 'string' ? body.note.trim().slice(0, 400) || null : null;
+
+      const db = getDb();
+      if (!db) {
+        res.status(503).json({ error: 'Cơ sở dữ liệu tạm thời không khả dụng.' });
+        return;
+      }
+
+      const found = await db.query<ContentBatchRow>(
+        `SELECT id, title, default_skill, status, item_count, skipped_invalid, items_json, submitted_by, reviewed_by, review_note, created_at, reviewed_at, published_at
+         FROM content_batches
+         WHERE id = $1
+         LIMIT 1`,
+        [batchId]
+      );
+      if (found.rows.length === 0) {
+        res.status(404).json({ error: 'Không tìm thấy bản nháp nhập liệu.' });
+        return;
+      }
+
+      const batch = found.rows[0];
+      if (batch.status !== 'draft') {
+        res.status(409).json({ error: 'Bản nháp này đã được xử lý trước đó.' });
+        return;
+      }
+
+      const items = parseBatchItems(batch.items_json);
+      let publishedCount = 0;
+
+      for (const item of items) {
         const resRow = await db.query<ContentItemRow>(
           `INSERT INTO content_items (
              id, skill, topic, term, reading, han_viet, meaning, example_jp, example_reading, example_vi, distinction_tip, blank_sentence, blank_answer, blank_distractors, created_by, updated_at
@@ -270,37 +563,109 @@ export function createContentRouter(
             item.blankSentence,
             item.blankAnswer,
             item.blankDistractors ? JSON.stringify(item.blankDistractors) : null,
-            req.user!.id,
+            batch.submitted_by,
           ]
         );
         if (resRow.rows[0]) {
-          upserted.push(resRow.rows[0]);
+          publishedCount++;
         }
       }
 
+      const updated = await db.query<ContentBatchRow>(
+        `UPDATE content_batches
+         SET status = 'approved',
+             reviewed_by = $1,
+             review_note = $2,
+             reviewed_at = NOW(),
+             published_at = NOW(),
+             updated_at = NOW()
+         WHERE id = $3
+         RETURNING id, title, default_skill, status, item_count, skipped_invalid, submitted_by, reviewed_by, review_note, created_at, reviewed_at, published_at`,
+        [req.user!.id, reviewNote, batchId]
+      );
+
       await writeAuditLog(db, {
         actorUserId: req.user!.id,
-        targetUserId: null,
-        action: 'content.import',
+        targetUserId: batch.submitted_by,
+        action: 'content.batch.approve',
         outcome: 'success',
         ipAddress: getClientIp(req),
         userAgent: getUserAgent(req),
-        metadata: {
-          role: req.user!.role,
-          importedCount: upserted.length,
-          skippedInvalid: extracted.skippedInvalid,
-        },
+        metadata: { batchId, publishedCount },
       });
 
-      res.status(201).json({
+      res.status(200).json({
         ok: true,
-        importedCount: upserted.length,
-        skippedInvalid: extracted.skippedInvalid,
-        items: upserted.map(toDto),
+        publishedCount,
+        batch: toBatchSummaryDto(updated.rows[0]),
       });
     } catch (err) {
-      console.error('[Content POST /api/content/import Error]', sanitizeErrorMessage(err));
-      res.status(503).json({ error: 'Không thể lưu dữ liệu JSON nhập liệu lúc này.' });
+      console.error('[Content POST /batches/:id/approve Error]', sanitizeErrorMessage(err));
+      res.status(503).json({ error: 'Không thể duyệt bản nháp lúc này.' });
+    }
+  });
+
+  // Admin rejects draft batch
+  router.post('/batches/:id/reject', requireRole('admin'), async (req, res) => {
+    try {
+      const batchId = req.params.id;
+      const body = (req.body ?? {}) as { note?: unknown };
+      const reviewNote =
+        typeof body.note === 'string' ? body.note.trim().slice(0, 400) || null : null;
+
+      const db = getDb();
+      if (!db) {
+        res.status(503).json({ error: 'Cơ sở dữ liệu tạm thời không khả dụng.' });
+        return;
+      }
+
+      const found = await db.query<ContentBatchRow>(
+        `SELECT id, title, default_skill, status, item_count, skipped_invalid, submitted_by, reviewed_by, review_note, created_at, reviewed_at, published_at
+         FROM content_batches
+         WHERE id = $1
+         LIMIT 1`,
+        [batchId]
+      );
+      if (found.rows.length === 0) {
+        res.status(404).json({ error: 'Không tìm thấy bản nháp nhập liệu.' });
+        return;
+      }
+
+      const batch = found.rows[0];
+      if (batch.status !== 'draft') {
+        res.status(409).json({ error: 'Bản nháp này đã được xử lý trước đó.' });
+        return;
+      }
+
+      const updated = await db.query<ContentBatchRow>(
+        `UPDATE content_batches
+         SET status = 'rejected',
+             reviewed_by = $1,
+             review_note = $2,
+             reviewed_at = NOW(),
+             updated_at = NOW()
+         WHERE id = $3
+         RETURNING id, title, default_skill, status, item_count, skipped_invalid, submitted_by, reviewed_by, review_note, created_at, reviewed_at, published_at`,
+        [req.user!.id, reviewNote, batchId]
+      );
+
+      await writeAuditLog(db, {
+        actorUserId: req.user!.id,
+        targetUserId: batch.submitted_by,
+        action: 'content.batch.reject',
+        outcome: 'success',
+        ipAddress: getClientIp(req),
+        userAgent: getUserAgent(req),
+        metadata: { batchId },
+      });
+
+      res.status(200).json({
+        ok: true,
+        batch: toBatchSummaryDto(updated.rows[0]),
+      });
+    } catch (err) {
+      console.error('[Content POST /batches/:id/reject Error]', sanitizeErrorMessage(err));
+      res.status(503).json({ error: 'Không thể từ chối bản nháp lúc này.' });
     }
   });
 

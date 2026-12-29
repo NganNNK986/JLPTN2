@@ -77,6 +77,19 @@ class InMemoryDb implements DbQueryable {
       return { rows: [{ '?column?': 1 } as T], rowCount: 1 };
     }
 
+    if (sql.startsWith('SELECT role, status FROM users WHERE id = $1')) {
+      const match = this.users.find((u) => u.id === String(params[0]));
+      return {
+        rows: match ? ([{ role: match.role, status: match.status }] as T[]) : [],
+        rowCount: match ? 1 : 0,
+      };
+    }
+
+    if (sql.includes("SELECT COUNT(*)::int AS cnt FROM users WHERE role = 'admin' AND status = 'active'")) {
+      const cnt = this.users.filter((u) => u.role === 'admin' && u.status === 'active').length;
+      return { rows: [{ cnt } as T], rowCount: 1 };
+    }
+
     if (sql.startsWith('SELECT id FROM users WHERE LOWER(email) = $1')) {
       const email = String(params[0]).toLowerCase();
       const match = this.users.find((u) => u.email.toLowerCase() === email);

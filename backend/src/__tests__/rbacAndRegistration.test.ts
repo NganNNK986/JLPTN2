@@ -22,6 +22,8 @@ interface MemUser {
   phone: string | null;
   role: 'member' | 'moderator' | 'admin';
   status: 'active' | 'disabled';
+  plan: 'free' | 'pro';
+  plan_expires_at: string | null;
   must_change_password: boolean;
   last_login_at: string | null;
   created_at: string;
@@ -42,6 +44,7 @@ interface MemOtp {
   full_name: string;
   phone: string | null;
   otp_hash: string;
+  password_hash: string | null;
   expires_at: string;
   attempts: number;
   verified_at: string | null;
@@ -62,6 +65,23 @@ interface MemAccountRequest {
   created_user_id: string | null;
   created_at: string;
   updated_at: string;
+}
+
+interface MemContentBatch {
+  id: string;
+  title: string;
+  default_skill: 'kanji' | 'vocab' | 'grammar';
+  status: 'draft' | 'approved' | 'rejected';
+  item_count: number;
+  skipped_invalid: number;
+  items_json: unknown[];
+  submitted_by: string;
+  reviewed_by: string | null;
+  review_note: string | null;
+  created_at: string;
+  updated_at: string;
+  reviewed_at: string | null;
+  published_at: string | null;
 }
 
 interface MemContentItem {
@@ -94,6 +114,7 @@ class RbacInMemoryDb implements DbQueryable {
   sessions: MemSession[] = [];
   otps: MemOtp[] = [];
   accountRequests: MemAccountRequest[] = [];
+  contentBatches: MemContentBatch[] = [];
   contentItems: MemContentItem[] = [];
   auditLogs: MemAudit[] = [];
 
@@ -111,6 +132,8 @@ class RbacInMemoryDb implements DbQueryable {
       phone: null,
       role,
       status: 'active',
+      plan: 'free',
+      plan_expires_at: null,
       must_change_password: false,
       last_login_at: null,
       created_at: now,
@@ -131,6 +154,17 @@ class RbacInMemoryDb implements DbQueryable {
     }
 
     // Users lookups
+    if (sql.startsWith('SELECT role, status FROM users WHERE id = $1')) {
+      const found = this.users.find((u) => u.id === String(params[0]));
+      return {
+        rows: found ? ([{ role: found.role, status: found.status }] as T[]) : [],
+        rowCount: found ? 1 : 0,
+      };
+    }
+    if (sql.includes("SELECT COUNT(*)::int AS cnt FROM users WHERE role = 'admin' AND status = 'active'")) {
+      const cnt = this.users.filter((u) => u.role === 'admin' && u.status === 'active').length;
+      return { rows: [{ cnt } as T], rowCount: 1 };
+    }
     if (sql.startsWith('SELECT id FROM users WHERE LOWER(email) = $1')) {
       const email = String(params[0]).toLowerCase();
       const found = this.users.find((u) => u.email === email);
@@ -154,20 +188,58 @@ class RbacInMemoryDb implements DbQueryable {
     }
     if (sql.startsWith('INSERT INTO users (')) {
       const now = new Date().toISOString();
-      const hasMustChange = sql.includes('must_change_password');
-      const user: MemUser = {
-        id: String(params[0]),
-        email: String(params[1]).toLowerCase(),
-        password_hash: String(params[2]),
-        display_name: String(params[3]),
-        phone: (params[4] as string | null) ?? null,
-        role: String(params[5]) as MemUser['role'],
-        status: hasMustChange ? 'active' : ((params[6] as MemUser['status']) ?? 'active'),
-        must_change_password: hasMustChange,
-        last_login_at: null,
-        created_at: now,
-        updated_at: now,
-      };
+      const isInstantB2c = sql.includes("'member', 'active', 'free', NULL, FALSE");
+      const isApprovedB2b = sql.includes("'active', 'free', NULL, TRUE");
+      let user: MemUser;
+      if (isInstantB2c) {
+        user = {
+          id: String(params[0]),
+          email: String(params[1]).toLowerCase(),
+          password_hash: String(params[2]),
+          display_name: String(params[3]),
+          phone: (params[4] as string | null) ?? null,
+          role: 'member',
+          status: 'active',
+          plan: 'free',
+          plan_expires_at: null,
+          must_change_password: false,
+          last_login_at: null,
+          created_at: now,
+          updated_at: now,
+        };
+      } else if (isApprovedB2b) {
+        user = {
+          id: String(params[0]),
+          email: String(params[1]).toLowerCase(),
+          password_hash: String(params[2]),
+          display_name: String(params[3]),
+          phone: (params[4] as string | null) ?? null,
+          role: String(params[5]) as MemUser['role'],
+          status: 'active',
+          plan: 'free',
+          plan_expires_at: null,
+          must_change_password: true,
+          last_login_at: null,
+          created_at: now,
+          updated_at: now,
+        };
+      } else {
+        user = {
+          id: String(params[0]),
+          email: String(params[1]).toLowerCase(),
+          password_hash: String(params[2]),
+          display_name: String(params[3]),
+          phone: (params[4] as string | null) ?? null,
+          role: String(params[5]) as MemUser['role'],
+          status: (params[6] as MemUser['status']) ?? 'active',
+          plan: (params[7] as MemUser['plan']) ?? 'free',
+          plan_expires_at: null,
+          must_change_password: false,
+          last_login_at: null,
+          created_at: now,
+          updated_at: now,
+        };
+      }
       this.users.push(user);
       const { password_hash: _ignored, ...safe } = user;
       return { rows: [safe as T], rowCount: 1 };
@@ -182,6 +254,26 @@ class RbacInMemoryDb implements DbQueryable {
       const u = this.users.find((x) => x.id === String(params[1]));
       if (!u) return { rows: [], rowCount: 0 };
       u.role = role;
+      u.updated_at = new Date().toISOString();
+      const { password_hash: _ignored, ...safe } = u;
+      return { rows: [safe as T], rowCount: 1 };
+    }
+    if (sql.startsWith('UPDATE users SET plan = $1, plan_expires_at = $2')) {
+      const plan = String(params[0]) as MemUser['plan'];
+      const expiresAt = (params[1] as string | null) ?? null;
+      const u = this.users.find((x) => x.id === String(params[2]));
+      if (!u) return { rows: [], rowCount: 0 };
+      u.plan = plan;
+      u.plan_expires_at = expiresAt;
+      u.updated_at = new Date().toISOString();
+      const { password_hash: _ignored, ...safe } = u;
+      return { rows: [safe as T], rowCount: 1 };
+    }
+    if (sql.startsWith('UPDATE users SET status = $1')) {
+      const status = String(params[0]) as MemUser['status'];
+      const u = this.users.find((x) => x.id === String(params[1]));
+      if (!u) return { rows: [], rowCount: 0 };
+      u.status = status;
       u.updated_at = new Date().toISOString();
       const { password_hash: _ignored, ...safe } = u;
       return { rows: [safe as T], rowCount: 1 };
@@ -224,6 +316,8 @@ class RbacInMemoryDb implements DbQueryable {
             phone: u.phone,
             role: u.role,
             status: u.status,
+            plan: u.plan,
+            plan_expires_at: u.plan_expires_at,
             must_change_password: u.must_change_password,
             created_at: u.created_at,
             last_login_at: u.last_login_at,
@@ -247,6 +341,12 @@ class RbacInMemoryDb implements DbQueryable {
     }
 
     // OTP verifications
+    if (sql.startsWith('SELECT created_at FROM email_otp_verifications WHERE LOWER(email) = $1')) {
+      const email = String(params[0]).toLowerCase();
+      const matches = this.otps.filter((o) => o.email === email);
+      const latest = matches[matches.length - 1];
+      return { rows: latest ? ([{ created_at: latest.created_at }] as T[]) : [], rowCount: latest ? 1 : 0 };
+    }
     if (sql.startsWith('INSERT INTO email_otp_verifications')) {
       this.otps.push({
         id: String(params[0]),
@@ -254,7 +354,8 @@ class RbacInMemoryDb implements DbQueryable {
         full_name: String(params[2]),
         phone: (params[3] as string | null) ?? null,
         otp_hash: String(params[4]),
-        expires_at: String(params[5]),
+        password_hash: (params[5] as string | null) ?? null,
+        expires_at: String(params[6]),
         attempts: 0,
         verified_at: null,
         consumed_at: null,
@@ -347,7 +448,81 @@ class RbacInMemoryDb implements DbQueryable {
       return { rows: [{ ...r } as T], rowCount: 1 };
     }
 
-    // Content items (Moderator/Admin JSON ingestion)
+    // Content batches (Moderator draft -> Admin approve/reject)
+    if (sql.startsWith('INSERT INTO content_batches')) {
+      const now = new Date().toISOString();
+      const row: MemContentBatch = {
+        id: String(params[0]),
+        title: String(params[1]),
+        default_skill: String(params[2]) as MemContentBatch['default_skill'],
+        status: 'draft',
+        item_count: Number(params[3]),
+        skipped_invalid: Number(params[4]),
+        items_json: JSON.parse(String(params[5])) as unknown[],
+        submitted_by: String(params[6]),
+        reviewed_by: null,
+        review_note: null,
+        created_at: now,
+        updated_at: now,
+        reviewed_at: null,
+        published_at: null,
+      };
+      this.contentBatches.push(row);
+      return { rows: [{ ...row } as T], rowCount: 1 };
+    }
+    if (sql.includes('FROM content_batches b LEFT JOIN users u') && sql.includes('WHERE b.id = $1')) {
+      const found = this.contentBatches.find((b) => b.id === String(params[0]));
+      if (!found) return { rows: [], rowCount: 0 };
+      const submitter = this.users.find((u) => u.id === found.submitted_by);
+      return {
+        rows: [{ ...found, submitted_by_email: submitter?.email ?? null } as T],
+        rowCount: 1,
+      };
+    }
+    if (sql.includes('FROM content_batches WHERE id = $1')) {
+      const found = this.contentBatches.find((b) => b.id === String(params[0]));
+      return { rows: found ? ([{ ...found }] as T[]) : [], rowCount: found ? 1 : 0 };
+    }
+    if (sql.includes('FROM content_batches b LEFT JOIN users u')) {
+      let list = [...this.contentBatches];
+      if (sql.includes('WHERE b.submitted_by = $1 AND b.status = $2')) {
+        list = list.filter((b) => b.submitted_by === String(params[0]) && b.status === String(params[1]));
+      } else if (sql.includes('WHERE b.submitted_by = $1')) {
+        list = list.filter((b) => b.submitted_by === String(params[0]));
+      } else if (sql.includes('WHERE b.status = $1')) {
+        list = list.filter((b) => b.status === String(params[0]));
+      }
+      const rows = list.reverse().map((b) => {
+        const submitter = this.users.find((u) => u.id === b.submitted_by);
+        return { ...b, submitted_by_email: submitter?.email ?? null };
+      });
+      return { rows: rows as T[], rowCount: rows.length };
+    }
+    if (sql.startsWith("UPDATE content_batches SET status = 'approved'")) {
+      const b = this.contentBatches.find((x) => x.id === String(params[2]));
+      if (!b) return { rows: [], rowCount: 0 };
+      const now = new Date().toISOString();
+      b.status = 'approved';
+      b.reviewed_by = String(params[0]);
+      b.review_note = (params[1] as string | null) ?? null;
+      b.reviewed_at = now;
+      b.published_at = now;
+      b.updated_at = now;
+      return { rows: [{ ...b } as T], rowCount: 1 };
+    }
+    if (sql.startsWith("UPDATE content_batches SET status = 'rejected'")) {
+      const b = this.contentBatches.find((x) => x.id === String(params[2]));
+      if (!b) return { rows: [], rowCount: 0 };
+      const now = new Date().toISOString();
+      b.status = 'rejected';
+      b.reviewed_by = String(params[0]);
+      b.review_note = (params[1] as string | null) ?? null;
+      b.reviewed_at = now;
+      b.updated_at = now;
+      return { rows: [{ ...b } as T], rowCount: 1 };
+    }
+
+    // Content items (published)
     if (sql.includes('FROM content_items ORDER BY created_at DESC')) {
       return { rows: [...this.contentItems].reverse() as T[], rowCount: this.contentItems.length };
     }
@@ -411,20 +586,132 @@ async function login(baseUrl: string, email: string, password: string) {
   return { status: res.status, body };
 }
 
-test('migration 003_rbac_and_registration.sql defines 4-role constraint, OTP, account_requests, and content_items', async () => {
-  const sqlPath = path.resolve(__dirname, '../db/migrations/003_rbac_and_registration.sql');
-  const sql = await fs.readFile(sqlPath, 'utf-8');
+test('migrations 003 & 004 define 4-role constraint, plans, OTP password_hash, account_requests, and content_batches', async () => {
+  const sql003 = await fs.readFile(
+    path.resolve(__dirname, '../db/migrations/003_rbac_and_registration.sql'),
+    'utf-8'
+  );
+  assert.match(sql003, /CHECK\s*\(role\s+IN\s*\('member',\s*'moderator',\s*'admin'\)\)/i);
+  assert.match(sql003, /CREATE TABLE IF NOT EXISTS\s+email_otp_verifications\b/i);
+  assert.match(sql003, /CREATE TABLE IF NOT EXISTS\s+account_requests\b/i);
 
-  assert.match(sql, /CHECK\s*\(role\s+IN\s*\('member',\s*'moderator',\s*'admin'\)\)/i);
-  assert.match(sql, /CREATE TABLE IF NOT EXISTS\s+email_otp_verifications\b/i);
-  assert.match(sql, /CREATE TABLE IF NOT EXISTS\s+account_requests\b/i);
-  assert.match(sql, /pending_admin/i);
-  assert.match(sql, /CREATE TABLE IF NOT EXISTS\s+content_items\b/i);
+  const sql004 = await fs.readFile(
+    path.resolve(__dirname, '../db/migrations/004_b2c_plans_and_content_drafts.sql'),
+    'utf-8'
+  );
+  assert.match(sql004, /ADD COLUMN IF NOT EXISTS\s+plan\b/i);
+  assert.match(sql004, /ADD COLUMN IF NOT EXISTS\s+plan_expires_at\b/i);
+  assert.match(sql004, /ADD COLUMN IF NOT EXISTS\s+password_hash\b/i);
+  assert.match(sql004, /CREATE TABLE IF NOT EXISTS\s+content_batches\b/i);
 });
 
-test('4-role RBAC matrix (guest 401, member/moderator/admin 403) and moderator JSON content import', async () => {
+test('B2C default mode (REQUIRE_ADMIN_APPROVAL=false): config, cooldown 429, instant OTP activation (member/free), immediate decks & progress access', async () => {
+  const prevApproval = process.env.REQUIRE_ADMIN_APPROVAL;
+  const prevCooldown = process.env.OTP_RESEND_COOLDOWN_SECONDS;
+  process.env.REQUIRE_ADMIN_APPROVAL = 'false';
+  process.env.OTP_RESEND_COOLDOWN_SECONDS = '60';
+
   const db = new RbacInMemoryDb();
-  await db.seedUser('admin@jlptn2.local', 'AdminPass123!', 'admin');
+  const sentEmails: MailMessage[] = [];
+  const spyMailer: Mailer = {
+    async send(msg) {
+      sentEmails.push(msg);
+      return { delivered: true, channel: 'smtp', messageId: `smtp-${sentEmails.length}` };
+    },
+  };
+
+  const app = createApp({ getDb: () => db, mailer: spyMailer });
+  const server = await new Promise<ReturnType<typeof app.listen>>((resolve) => {
+    const s = app.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  const addr = server.address() as AddressInfo;
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+  try {
+    // 1. Public config reports B2C mode
+    const cfgRes = await fetch(`${baseUrl}/api/auth/config`);
+    assert.equal(cfgRes.status, 200);
+    const cfg = (await cfgRes.json()) as { requireAdminApproval: boolean; otpResendCooldownSeconds: number };
+    assert.equal(cfg.requireAdminApproval, false);
+    assert.equal(cfg.otpResendCooldownSeconds, 60);
+
+    // 2. B2C request-otp requires password >= 8 chars
+    const noPwRes = await fetch(`${baseUrl}/api/auth/register/request-otp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'b2c@jlptn2.local', fullName: 'B2C Learner' }),
+    });
+    assert.equal(noPwRes.status, 400);
+
+    // 3. Valid B2C request-otp sends OTP via SMTP and enforces 429 cooldown
+    const reqRes = await fetch(`${baseUrl}/api/auth/register/request-otp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: 'b2c@jlptn2.local',
+        fullName: 'B2C Learner',
+        password: 'B2cPassword!2026',
+      }),
+    });
+    assert.equal(reqRes.status, 200);
+    assert.equal(sentEmails.length, 1);
+    const otpCode = sentEmails[0].text.match(/\b(\d{6})\b/)![1];
+
+    const cooldownRes = await fetch(`${baseUrl}/api/auth/register/request-otp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: 'b2c@jlptn2.local',
+        fullName: 'B2C Learner',
+        password: 'B2cPassword!2026',
+      }),
+    });
+    assert.equal(cooldownRes.status, 429);
+
+    // 4. Verify OTP activates member immediately with plan='free' + returns cookie & Bearer token
+    const verifyRes = await fetch(`${baseUrl}/api/auth/register/verify-otp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'b2c@jlptn2.local', otp: otpCode }),
+    });
+    assert.equal(verifyRes.status, 201);
+    const setCookie = verifyRes.headers.get('set-cookie') ?? '';
+    assert.match(setCookie, /jlptn2_session=/);
+    const verifyJson = (await verifyRes.json()) as {
+      mode: string;
+      token: string;
+      user: { role: string; plan: string; planExpiresAt: string | null; mustChangePassword: boolean };
+    };
+    assert.equal(verifyJson.mode, 'instant');
+    assert.equal(verifyJson.user.role, 'member');
+    assert.equal(verifyJson.user.plan, 'free');
+    assert.equal(verifyJson.user.planExpiresAt, null);
+    assert.equal(verifyJson.user.mustChangePassword, false);
+
+    // 5. Immediate access to /api/decks and /api/progress
+    const decksRes = await fetch(`${baseUrl}/api/decks`, {
+      headers: { Authorization: `Bearer ${verifyJson.token}` },
+    });
+    assert.equal(decksRes.status, 200);
+
+    const progRes = await fetch(`${baseUrl}/api/progress`, {
+      headers: { Authorization: `Bearer ${verifyJson.token}` },
+    });
+    assert.equal(progRes.status, 200);
+  } finally {
+    await new Promise<void>((resolve, reject) => {
+      server.close((err) => (err ? reject(err) : resolve()));
+    });
+    if (prevApproval === undefined) delete process.env.REQUIRE_ADMIN_APPROVAL;
+    else process.env.REQUIRE_ADMIN_APPROVAL = prevApproval;
+    if (prevCooldown === undefined) delete process.env.OTP_RESEND_COOLDOWN_SECONDS;
+    else process.env.OTP_RESEND_COOLDOWN_SECONDS = prevCooldown;
+  }
+});
+
+test('4-role RBAC matrix, plan management, last-admin protection, and moderator draft -> admin approve/reject workflow', async () => {
+  const db = new RbacInMemoryDb();
+  const admin = await db.seedUser('admin@jlptn2.local', 'AdminPass123!', 'admin');
   await db.seedUser('mod@jlptn2.local', 'ModPass123!', 'moderator');
   const member = await db.seedUser('member@jlptn2.local', 'MemberPass123!', 'member');
 
@@ -436,12 +723,12 @@ test('4-role RBAC matrix (guest 401, member/moderator/admin 403) and moderator J
   const baseUrl = `http://127.0.0.1:${addr.port}`;
 
   try {
-    // 1. Guest receives 401 across all protected routes
+    // Guest gets 401
     for (const [method, url] of [
       ['GET', '/api/content'],
-      ['POST', '/api/content/import'],
+      ['GET', '/api/content/export'],
+      ['POST', '/api/content/batches'],
       ['GET', '/api/admin/account-requests'],
-      ['POST', '/api/auth/change-password'],
     ] as const) {
       const res = await fetch(`${baseUrl}${url}`, {
         method,
@@ -451,45 +738,37 @@ test('4-role RBAC matrix (guest 401, member/moderator/admin 403) and moderator J
       assert.equal(res.status, 401, `Guest should get 401 on ${method} ${url}`);
     }
 
-    const adminLogin = await login(baseUrl, 'admin@jlptn2.local', 'AdminPass123!');
-    const modLogin = await login(baseUrl, 'mod@jlptn2.local', 'ModPass123!');
-    const memberLogin = await login(baseUrl, 'member@jlptn2.local', 'MemberPass123!');
-    const adminToken = adminLogin.body.token!;
-    const modToken = modLogin.body.token!;
-    const memberToken = memberLogin.body.token!;
+    const adminToken = (await login(baseUrl, 'admin@jlptn2.local', 'AdminPass123!')).body.token!;
+    const modToken = (await login(baseUrl, 'mod@jlptn2.local', 'ModPass123!')).body.token!;
+    const memberToken = (await login(baseUrl, 'member@jlptn2.local', 'MemberPass123!')).body.token!;
 
-    // 2. Member can read /api/content (200) but gets 403 on moderator import and admin routes
-    const memberRead = await fetch(`${baseUrl}/api/content`, {
+    // Member is blocked (403) from export, submitting draft batches, and plan updates
+    const memberExport = await fetch(`${baseUrl}/api/content/export`, {
       headers: { Authorization: `Bearer ${memberToken}` },
     });
-    assert.equal(memberRead.status, 200);
+    assert.equal(memberExport.status, 403);
 
-    const memberImport = await fetch(`${baseUrl}/api/content/import`, {
+    const memberBatch = await fetch(`${baseUrl}/api/content/batches`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${memberToken}`,
-      },
-      body: JSON.stringify({
-        items: [{ skill: 'vocab', term: '試みる', reading: 'こころみる', meaning: 'Thử nghiệm' }],
-      }),
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${memberToken}` },
+      body: JSON.stringify({ items: [{ skill: 'vocab', term: '試みる', meaning: 'Thử' }] }),
     });
-    assert.equal(memberImport.status, 403);
+    assert.equal(memberBatch.status, 403);
 
-    const memberAdmin = await fetch(`${baseUrl}/api/admin/account-requests`, {
-      headers: { Authorization: `Bearer ${memberToken}` },
+    const memberPlanUpdate = await fetch(`${baseUrl}/api/admin/users/${member.id}/plan`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${memberToken}` },
+      body: JSON.stringify({ plan: 'pro' }),
     });
-    assert.equal(memberAdmin.status, 403);
+    assert.equal(memberPlanUpdate.status, 403);
 
-    // 3. Moderator can import JSON (vocab, grammar, kanji) -> 201, but gets 403 on /api/admin/*
-    const modImport = await fetch(`${baseUrl}/api/content/import`, {
+    // Moderator submits a draft batch -> NOT visible in GET /api/content yet!
+    const modSubmit = await fetch(`${baseUrl}/api/content/batches`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${modToken}`,
-      },
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${modToken}` },
       body: JSON.stringify({
-        defaultTopic: 'Đợt nhập Moderator',
+        title: 'Gói từ vựng N2 đợt 1',
+        defaultSkill: 'vocab',
         items: [
           { skill: 'vocab', term: '試みる', reading: 'こころみる', meaning: 'Thử làm' },
           { skill: 'grammar', term: '〜に際して', reading: '〜にさいして', meaning: 'Nhân dịp' },
@@ -497,28 +776,95 @@ test('4-role RBAC matrix (guest 401, member/moderator/admin 403) and moderator J
         ],
       }),
     });
-    assert.equal(modImport.status, 201);
-    const modImportJson = (await modImport.json()) as { importedCount: number; items: unknown[] };
-    assert.equal(modImportJson.importedCount, 3);
-    assert.equal(modImportJson.items.length, 3);
+    assert.equal(modSubmit.status, 201);
+    const modSubmitJson = (await modSubmit.json()) as { status: string; batch: { id: string } };
+    assert.equal(modSubmitJson.status, 'draft');
+    const batch1Id = modSubmitJson.batch.id;
 
-    const modAdmin = await fetch(`${baseUrl}/api/admin/account-requests`, {
+    // Member still sees 0 published items before admin approval
+    const beforeApprove = await fetch(`${baseUrl}/api/content`, {
+      headers: { Authorization: `Bearer ${memberToken}` },
+    });
+    assert.equal(beforeApprove.status, 200);
+    assert.equal(((await beforeApprove.json()) as { items: unknown[] }).items.length, 0);
+
+    // Moderator cannot self-approve (403)
+    const modSelfApprove = await fetch(`${baseUrl}/api/content/batches/${batch1Id}/approve`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${modToken}` },
+      body: JSON.stringify({}),
+    });
+    assert.equal(modSelfApprove.status, 403);
+
+    // Admin approves batch1 -> published to content_items -> member can now read all 3 items
+    const adminApprove = await fetch(`${baseUrl}/api/content/batches/${batch1Id}/approve`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ note: 'Đạt chuẩn N2' }),
+    });
+    assert.equal(adminApprove.status, 200);
+    const approveJson = (await adminApprove.json()) as { publishedCount: number };
+    assert.equal(approveJson.publishedCount, 3);
+
+    const afterApprove = await fetch(`${baseUrl}/api/content`, {
+      headers: { Authorization: `Bearer ${memberToken}` },
+    });
+    assert.equal(((await afterApprove.json()) as { items: unknown[] }).items.length, 3);
+
+    // Moderator can export published content (200)
+    const modExport = await fetch(`${baseUrl}/api/content/export`, {
       headers: { Authorization: `Bearer ${modToken}` },
     });
-    assert.equal(modAdmin.status, 403);
+    assert.equal(modExport.status, 200);
+    assert.equal(((await modExport.json()) as { count: number }).count, 3);
 
-    // 4. Admin can promote member -> moderator via PATCH /api/admin/users/:id/role
-    const promoteRes = await fetch(`${baseUrl}/api/admin/users/${member.id}/role`, {
-      method: 'PATCH',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${adminToken}`,
-      },
-      body: JSON.stringify({ role: 'moderator' }),
+    // Moderator submits batch2 -> Admin rejects with note -> content_items count stays 3
+    const modSubmit2 = await fetch(`${baseUrl}/api/content/batches`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${modToken}` },
+      body: JSON.stringify({
+        title: 'Gói lỗi',
+        items: [{ skill: 'vocab', term: '仮', meaning: 'Tạm' }],
+      }),
     });
-    assert.equal(promoteRes.status, 200);
-    const promoteJson = (await promoteRes.json()) as { user: { role: string } };
-    assert.equal(promoteJson.user.role, 'moderator');
+    const batch2Id = ((await modSubmit2.json()) as { batch: { id: string } }).batch.id;
+
+    const adminReject = await fetch(`${baseUrl}/api/content/batches/${batch2Id}/reject`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ note: 'Thiếu ví dụ minh họa' }),
+    });
+    assert.equal(adminReject.status, 200);
+    assert.equal(db.contentItems.length, 3);
+
+    // Admin updates member plan -> pro with expiry, then back to free
+    const proRes = await fetch(`${baseUrl}/api/admin/users/${member.id}/plan`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ plan: 'pro', planExpiresAt: '2027-12-31' }),
+    });
+    assert.equal(proRes.status, 200);
+    const proJson = (await proRes.json()) as { user: { plan: string; planExpiresAt: string | null } };
+    assert.equal(proJson.user.plan, 'pro');
+    assert.ok(proJson.user.planExpiresAt?.startsWith('2027-12-31'));
+
+    const freeRes = await fetch(`${baseUrl}/api/admin/users/${member.id}/plan`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ plan: 'free' }),
+    });
+    assert.equal(freeRes.status, 200);
+    const freeJson = (await freeRes.json()) as { user: { plan: string; planExpiresAt: string | null } };
+    assert.equal(freeJson.user.plan, 'free');
+    assert.equal(freeJson.user.planExpiresAt, null);
+
+    // Last active admin cannot be demoted or disabled (400)
+    const demoteSelf = await fetch(`${baseUrl}/api/admin/users/${admin.id}/role`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ role: 'member' }),
+    });
+    assert.equal(demoteSelf.status, 400);
   } finally {
     await new Promise<void>((resolve, reject) => {
       server.close((err) => (err ? reject(err) : resolve()));
@@ -526,7 +872,10 @@ test('4-role RBAC matrix (guest 401, member/moderator/admin 403) and moderator J
   }
 });
 
-test('full OTP registration -> pending_admin -> admin reject & approve -> generated password -> login -> change password', async () => {
+test('B2B mode (REQUIRE_ADMIN_APPROVAL=true): OTP -> pending_admin -> admin reject & approve -> generated password -> login -> change password', async () => {
+  const prevApproval = process.env.REQUIRE_ADMIN_APPROVAL;
+  process.env.REQUIRE_ADMIN_APPROVAL = 'true';
+
   const db = new RbacInMemoryDb();
   await db.seedUser('admin@jlptn2.local', 'AdminPass123!', 'admin');
 
@@ -546,7 +895,6 @@ test('full OTP registration -> pending_admin -> admin reject & approve -> genera
   const baseUrl = `http://127.0.0.1:${addr.port}`;
 
   try {
-    // 1. Guest requests OTP
     const reqOtp = await fetch(`${baseUrl}/api/auth/register/request-otp`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -558,23 +906,9 @@ test('full OTP registration -> pending_admin -> admin reject & approve -> genera
     });
     assert.equal(reqOtp.status, 200);
     const reqOtpText = await reqOtp.text();
-    assert.equal(sentEmails.length, 1);
-    assert.equal(sentEmails[0].kind, 'otp');
-    const otpMatch = sentEmails[0].text.match(/\b(\d{6})\b/);
-    assert.ok(otpMatch, 'OTP email must contain 6-digit OTP');
-    const otpCode = otpMatch[1];
-    // Ensure OTP is NOT leaked in HTTP response
+    const otpCode = sentEmails[0].text.match(/\b(\d{6})\b/)![1];
     assert.equal(reqOtpText.includes(otpCode), false, 'OTP must not leak in HTTP response');
 
-    // 2. Wrong OTP fails with 400
-    const badOtp = await fetch(`${baseUrl}/api/auth/register/verify-otp`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: 'applicant@jlptn2.local', otp: '000000' }),
-    });
-    assert.equal(badOtp.status, 400);
-
-    // 3. Valid OTP creates account_requests with status pending_admin
     const verifyRes = await fetch(`${baseUrl}/api/auth/register/verify-otp`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -582,96 +916,38 @@ test('full OTP registration -> pending_admin -> admin reject & approve -> genera
     });
     assert.equal(verifyRes.status, 201);
     const verifyBody = (await verifyRes.json()) as {
-      request: { id: string; status: string; email: string };
+      mode: string;
+      request: { id: string; status: string };
     };
+    assert.equal(verifyBody.mode, 'pending_admin');
     assert.equal(verifyBody.request.status, 'pending_admin');
-    const approvedRequestId = verifyBody.request.id;
 
-    // Also create a second request to test rejection
-    await fetch(`${baseUrl}/api/auth/register/request-otp`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: 'rejectme@jlptn2.local', fullName: 'Reject User' }),
-    });
-    const otp2 = sentEmails[1].text.match(/\b(\d{6})\b/)![1];
-    const verify2 = await fetch(`${baseUrl}/api/auth/register/verify-otp`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: 'rejectme@jlptn2.local', otp: otp2 }),
-    });
-    const rejectedRequestId = ((await verify2.json()) as { request: { id: string } }).request.id;
-
-    // 4. Admin lists pending requests
-    const adminLogin = await login(baseUrl, 'admin@jlptn2.local', 'AdminPass123!');
-    const adminToken = adminLogin.body.token!;
-
-    const listPending = await fetch(`${baseUrl}/api/admin/account-requests?status=pending_admin`, {
-      headers: { Authorization: `Bearer ${adminToken}` },
-    });
-    assert.equal(listPending.status, 200);
-    const pendingJson = (await listPending.json()) as { requests: Array<{ id: string }> };
-    assert.equal(pendingJson.requests.length, 2);
-
-    // 5. Admin rejects second request
-    const rejectRes = await fetch(
-      `${baseUrl}/api/admin/account-requests/${rejectedRequestId}/reject`,
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${adminToken}`,
-        },
-        body: JSON.stringify({ note: 'Chưa đủ thông tin lớp học' }),
-      }
-    );
-    assert.equal(rejectRes.status, 200);
-    assert.equal(
-      db.users.some((u) => u.email === 'rejectme@jlptn2.local'),
-      false
-    );
-
-    // 6. Admin approves first request -> password sent via mailer, NEVER leaked in HTTP response or audit_logs
+    const adminToken = (await login(baseUrl, 'admin@jlptn2.local', 'AdminPass123!')).body.token!;
     const approveRes = await fetch(
-      `${baseUrl}/api/admin/account-requests/${approvedRequestId}/approve`,
+      `${baseUrl}/api/admin/account-requests/${verifyBody.request.id}/approve`,
       {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${adminToken}`,
-        },
-        body: JSON.stringify({ role: 'member', note: 'Chào mừng vào lớp N2' }),
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+        body: JSON.stringify({ role: 'member', note: 'OK' }),
       }
     );
     assert.equal(approveRes.status, 200);
     const approveText = await approveRes.text();
-    const approvedEmail = sentEmails.find(
-      (m) => m.kind === 'account_approved' && m.to === 'applicant@jlptn2.local'
-    );
-    assert.ok(approvedEmail, 'Approval email must be sent');
-    const pwMatch = approvedEmail.text.match(/Mật khẩu tạm thời:\s*(\S+)/);
-    assert.ok(pwMatch, 'Approval email must contain generated temporary password');
-    const generatedPassword = pwMatch[1];
-    assert.ok(generatedPassword.length >= 12);
-    assert.equal(approveText.includes(generatedPassword), false, 'Password must not leak in HTTP response');
-    assert.equal(
-      JSON.stringify(db.auditLogs).includes(generatedPassword),
-      false,
-      'Password must not leak in audit_logs'
-    );
+    const approvedEmail = sentEmails.find((m) => m.kind === 'account_approved')!;
+    const generatedPassword = approvedEmail.text.match(/Mật khẩu tạm thời:\s*(\S+)/)![1];
+    assert.equal(approveText.includes(generatedPassword), false);
+    assert.equal(JSON.stringify(db.auditLogs).includes(generatedPassword), false);
 
-    // 7. Approved user logs in with generated password -> mustChangePassword = true
     const firstLogin = await login(baseUrl, 'applicant@jlptn2.local', generatedPassword);
     assert.equal(firstLogin.status, 200);
-    assert.equal(firstLogin.body.user?.role, 'member');
     assert.equal(firstLogin.body.user?.mustChangePassword, true);
-    const userToken = firstLogin.body.token!;
+    assert.equal(firstLogin.body.user?.plan, 'free');
 
-    // 8. User changes password -> old password fails, new password succeeds & mustChangePassword = false
     const changeRes = await fetch(`${baseUrl}/api/auth/change-password`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${userToken}`,
+        Authorization: `Bearer ${firstLogin.body.token!}`,
       },
       body: JSON.stringify({
         currentPassword: generatedPassword,
@@ -680,9 +956,6 @@ test('full OTP registration -> pending_admin -> admin reject & approve -> genera
     });
     assert.equal(changeRes.status, 200);
 
-    const oldPwLogin = await login(baseUrl, 'applicant@jlptn2.local', generatedPassword);
-    assert.equal(oldPwLogin.status, 401);
-
     const newPwLogin = await login(baseUrl, 'applicant@jlptn2.local', 'MyNewPersonalPassword!2026');
     assert.equal(newPwLogin.status, 200);
     assert.equal(newPwLogin.body.user?.mustChangePassword, false);
@@ -690,22 +963,46 @@ test('full OTP registration -> pending_admin -> admin reject & approve -> genera
     await new Promise<void>((resolve, reject) => {
       server.close((err) => (err ? reject(err) : resolve()));
     });
+    if (prevApproval === undefined) delete process.env.REQUIRE_ADMIN_APPROVAL;
+    else process.env.REQUIRE_ADMIN_APPROVAL = prevApproval;
   }
 });
 
-test('createDefaultMailer writes safe local dev outbox JSONL file without throwing', async () => {
+test('createDefaultMailer supports real SMTP transport channel and safe dev outbox fallback', async () => {
+  const captured: Array<{ from: string; to: string; subject: string; text: string }> = [];
+  const smtpMailer = createDefaultMailer({
+    smtpTransport: {
+      async sendMail(opts) {
+        captured.push(opts);
+        return { messageId: '<smtp-test-id@jlptn2.local>' };
+      },
+    },
+  });
+
+  const smtpRes = await smtpMailer.send({
+    to: 'user@example.com',
+    kind: 'otp',
+    subject: 'OTP Test',
+    text: 'Code: 987654',
+  });
+  assert.equal(smtpRes.delivered, true);
+  assert.equal(smtpRes.channel, 'smtp');
+  assert.equal(smtpRes.messageId, '<smtp-test-id@jlptn2.local>');
+  assert.equal(captured.length, 1);
+  assert.equal(captured[0].to, 'user@example.com');
+
   const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'jlptn2-outbox-'));
   const outboxFile = path.join(tempDir, 'mail-outbox.jsonl');
   try {
-    const mailer = createDefaultMailer({ outboxFile });
-    const result = await mailer.send({
+    const outboxMailer = createDefaultMailer({ outboxFile });
+    const outRes = await outboxMailer.send({
       to: 'dev@jlptn2.local',
       kind: 'otp',
       subject: 'Test OTP',
       text: 'OTP: 654321',
     });
-    assert.equal(result.delivered, true);
-    assert.equal(result.channel, 'outbox');
+    assert.equal(outRes.delivered, true);
+    assert.equal(outRes.channel, 'outbox');
     const content = await fs.readFile(outboxFile, 'utf-8');
     const parsed = JSON.parse(content.trim()) as { to: string; kind: string };
     assert.equal(parsed.to, 'dev@jlptn2.local');

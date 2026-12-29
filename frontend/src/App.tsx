@@ -36,17 +36,20 @@ import {
   getByokStatus,
 } from './utils/geminiClient';
 import {
+  type AuthConfig,
   type AuthUser,
   fetchAccountRequests,
+  fetchAuthConfig,
+  fetchContentBatches,
   fetchCurrentSession,
   fetchSharedContent,
   getEffectiveRole,
   getOrCreateLocalSessionCode,
-  importContentJson,
   logoutSession,
   notifyUnauthorized,
   subscribeUnauthorized,
 } from './utils/authClient';
+import { apiUrl } from './utils/api';
 import { createStarterAppState } from './data/starterDeck';
 import { NormalizedSourceExamResult } from './utils/sourceExam';
 import { type WatermarkIdentity } from './utils/watermark';
@@ -98,8 +101,27 @@ export default function App() {
   const [loginReason, setLoginReason] = useState<string | null>(null);
   const [showByokModal, setShowByokModal] = useState(false);
   const [pendingRequestsCount, setPendingRequestsCount] = useState(0);
+  const [dismissedPasswordBanner, setDismissedPasswordBanner] = useState(false);
+  const [authConfig, setAuthConfig] = useState<AuthConfig>({
+    requireAdminApproval: false,
+    otpTtlSeconds: 600,
+    otpResendCooldownSeconds: 60,
+  });
 
   const effectiveRole = getEffectiveRole(authUser);
+
+  // Load public registration config (B2C instant vs B2B approval)
+  useEffect(() => {
+    let cancelled = false;
+    void fetchAuthConfig().then((cfg) => {
+      if (!cancelled) {
+        setAuthConfig(cfg);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const showToast = useCallback((message: string) => {
     setToastMessage(message);
@@ -206,16 +228,17 @@ export default function App() {
       });
 
       if (user.role === 'admin') {
-        void fetchAccountRequests('pending_admin')
-          .then((reqs) => setPendingRequestsCount(reqs.length))
-          .catch(() => undefined);
+        void Promise.all([
+          fetchAccountRequests('pending_admin').catch(() => []),
+          fetchContentBatches('draft').catch(() => []),
+        ]).then(([reqs, drafts]) => {
+          setPendingRequestsCount(reqs.length + drafts.length);
+        });
       } else {
         setPendingRequestsCount(0);
       }
 
-      if (user.mustChangePassword) {
-        setShowChangePasswordModal(true);
-      }
+      setDismissedPasswordBanner(false);
     },
     [refreshByokStatus]
   );
@@ -294,12 +317,12 @@ export default function App() {
     showToast('Đã đăng xuất.');
   }, [showToast]);
 
-  // Hydrate the built-in JLPT N2 Kanji deck (2,029 entries across Tuần 1 – Tuần 8) once for authenticated users
+  // Hydrate the built-in JLPT N2 Kanji deck via authenticated API once for authenticated users
   useEffect(() => {
     if (!authUser || state.loadedDeckSources?.includes(BUILT_IN_DECK_URL)) return;
 
     let cancelled = false;
-    fetch(BUILT_IN_DECK_URL)
+    fetch(apiUrl('/api/decks/n2-deck-sorted'), { credentials: 'include' })
       .then((res) => (res.ok ? res.json() : null))
       .then((payload) => {
         if (cancelled || !payload || typeof payload !== 'object') return;
@@ -336,12 +359,12 @@ export default function App() {
     };
   }, [authUser, state.loadedDeckSources]);
 
-  // Hydrate the reorganized JLPT N2 backup deck once for authenticated users with resetSrs: true
+  // Hydrate the reorganized JLPT N2 backup deck via authenticated API once with resetSrs: true
   useEffect(() => {
     if (!authUser || state.loadedDeckSources?.includes(BUILT_IN_BACKUP_URL)) return;
 
     let cancelled = false;
-    fetch(BUILT_IN_BACKUP_URL)
+    fetch(apiUrl('/api/decks/n2-backup-2026-12-11'), { credentials: 'include' })
       .then((res) => (res.ok ? res.text() : null))
       .then((rawText) => {
         if (cancelled || !rawText) return;
@@ -771,25 +794,23 @@ export default function App() {
     setActiveView(view);
   };
 
-  const handleImportSharedJson = async (
-    rawText: string,
-    defaultSkill: StudySkillType,
-    packName: string
-  ) => {
-    if (!authUser || (authUser.role !== 'moderator' && authUser.role !== 'admin')) {
-      return null;
-    }
-    try {
-      const parsed = JSON.parse(rawText) as unknown;
-      const bodyPayload = Array.isArray(parsed)
-        ? { defaultSkill, defaultTopic: packName, items: parsed }
-        : { ...(parsed as Record<string, unknown>), defaultSkill, defaultTopic: packName };
-      const res = await importContentJson(bodyPayload);
-      return { importedCount: res.importedCount, skippedInvalid: res.skippedInvalid };
-    } catch {
-      return null;
-    }
-  };
+  const handleRefreshSharedContent = useCallback(async () => {
+    const sharedItems = await fetchSharedContent();
+    if (sharedItems.length === 0) return;
+    setState((prev) => {
+      const existingKeys = new Set(prev.items.map((it) => buildDedupeKey(it.skill, it.term)));
+      const freshShared = sharedItems.filter(
+        (it) => !existingKeys.has(buildDedupeKey(it.skill, it.term))
+      );
+      if (freshShared.length === 0) return prev;
+      const organized = organizeAllStudyPacks(
+        [...freshShared, ...prev.items],
+        prev.packs,
+        prev.readingPassages
+      );
+      return { ...prev, items: organized.items, packs: organized.packs };
+    });
+  }, []);
 
   const watermarkIdentity: WatermarkIdentity = {
     userIdentity: authUser ? `${authUser.email} (${authUser.role})` : 'GUEST-PREVIEW',
@@ -837,9 +858,38 @@ export default function App() {
       )}
 
       <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-8">
+        {authUser?.mustChangePassword && !dismissedPasswordBanner && (
+          <div
+            role="status"
+            className="no-print mb-6 flex flex-wrap items-center justify-between gap-3 rounded-xl bg-ochre/10 border border-ochre/30 px-4 py-3 text-xs text-ochre"
+          >
+            <span>
+              Bạn đang sử dụng mật khẩu tạm thời. Khuyến nghị đổi sang mật khẩu cá nhân mới để bảo
+              vệ tài khoản tốt hơn.
+            </span>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setShowChangePasswordModal(true)}
+                className="px-3 py-1.5 rounded-md bg-indigo-jp hover:bg-indigo-jp-hover text-white font-medium cursor-pointer"
+              >
+                Đổi mật khẩu ngay
+              </button>
+              <button
+                type="button"
+                onClick={() => setDismissedPasswordBanner(true)}
+                className="px-2.5 py-1.5 rounded-md border border-ochre/30 text-ochre hover:bg-ochre/10 cursor-pointer"
+              >
+                Để sau
+              </button>
+            </div>
+          </div>
+        )}
+
         {effectiveRole === 'guest' ? (
           <GuestLandingView
             watermark={watermarkIdentity}
+            requireAdminApproval={authConfig.requireAdminApproval}
             onOpenLogin={() => {
               setLoginReason(null);
               setShowRegisterModal(false);
@@ -929,7 +979,6 @@ export default function App() {
                 state={state}
                 userRole={authUser.role}
                 watermark={watermarkIdentity}
-                onImportSharedJson={handleImportSharedJson}
                 onAddItemsBatch={handleAddImportedBatch}
                 onAddManualItem={handleAddManualItem}
                 onUpdateItem={handleUpdateItem}
@@ -941,8 +990,10 @@ export default function App() {
             {activeView === 'admin' && authUser?.role === 'admin' && (
               <AdminPanelView
                 currentUser={authUser}
+                requireAdminApproval={authConfig.requireAdminApproval}
                 watermark={watermarkIdentity}
                 onPendingCountChange={setPendingRequestsCount}
+                onBatchPublished={() => void handleRefreshSharedContent()}
                 onShowToast={showToast}
               />
             )}
@@ -954,6 +1005,7 @@ export default function App() {
         open={showLoginModal}
         reason={loginReason}
         isOffline={isOffline}
+        requireAdminApproval={authConfig.requireAdminApproval}
         onClose={() => {
           setShowLoginModal(false);
           setLoginReason(null);
@@ -967,11 +1019,14 @@ export default function App() {
 
       <RegisterModal
         open={showRegisterModal}
+        requireAdminApproval={authConfig.requireAdminApproval}
+        otpResendCooldownSeconds={authConfig.otpResendCooldownSeconds}
         onClose={() => setShowRegisterModal(false)}
         onSwitchToLogin={() => {
           setShowRegisterModal(false);
           setShowLoginModal(true);
         }}
+        onInstantRegisterSuccess={(result) => void handleLoginSuccess(result)}
       />
 
       <ChangePasswordModal

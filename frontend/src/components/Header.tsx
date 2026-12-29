@@ -154,13 +154,22 @@ export function Header({
                 )}
 
                 <span
-                  title={`${authUser.email} (${ROLE_LABELS[authUser.role]})`}
-                  className="hidden lg:inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs text-ink-muted bg-subtle border border-hairline rounded-lg max-w-[190px]"
+                  title={`${authUser.email} (${ROLE_LABELS[authUser.role]} · ${authUser.plan.toUpperCase()})`}
+                  className="hidden lg:inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs text-ink-muted bg-subtle border border-hairline rounded-lg max-w-[230px]"
                 >
                   <User className="w-3.5 h-3.5 shrink-0" />
                   <span className="truncate">{authUser.displayName || authUser.email}</span>
                   <span className="text-[10px] font-mono uppercase px-1 py-0.5 rounded bg-paper border border-hairline text-indigo-jp">
                     {authUser.role}
+                  </span>
+                  <span
+                    className={`text-[10px] font-mono uppercase px-1 py-0.5 rounded border ${
+                      authUser.plan === 'pro'
+                        ? 'bg-pine/15 border-pine/30 text-pine'
+                        : 'bg-paper border-hairline text-ink-muted'
+                    }`}
+                  >
+                    {authUser.plan}
                   </span>
                 </span>
 

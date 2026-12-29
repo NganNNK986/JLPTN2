@@ -24,7 +24,7 @@ export function sanitizeErrorMessage(err: unknown): string {
         : 'Unknown error';
   return raw
     .replace(/postgres(?:ql)?:\/\/[^\s'"]+/gi, '[REDACTED_DATABASE_URL]')
-    .replace(/(password|token|secret|apikey|api_key)\s*[=:]\s*[^\s,;]+/gi, '$1=[REDACTED]');
+    .replace(/(password|smtp_pass|pass|token|secret|apikey|api_key)\s*[=:]\s*[^\s,;]+/gi, '$1=[REDACTED]');
 }
 
 export function getPool(): Pool | null {
