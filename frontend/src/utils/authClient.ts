@@ -1,3 +1,5 @@
+import { apiUrl } from './api';
+
 export interface AuthUser {
   id: string;
   email: string;
@@ -63,7 +65,7 @@ export async function fetchCurrentSession(): Promise<{
   unauthorized: boolean;
 }> {
   try {
-    const response = await fetch('/api/auth/me', {
+    const response = await fetch(apiUrl('/api/auth/me'), {
       method: 'GET',
       credentials: 'include',
     });
@@ -98,7 +100,7 @@ export async function loginWithCredentials(
   email: string,
   password: string
 ): Promise<{ user: AuthUser; sessionCode: string }> {
-  const response = await fetch('/api/auth/login', {
+  const response = await fetch(apiUrl('/api/auth/login'), {
     method: 'POST',
     credentials: 'include',
     headers: { 'Content-Type': 'application/json' },
@@ -130,7 +132,7 @@ export async function loginWithCredentials(
 
 export async function logoutSession(): Promise<void> {
   try {
-    await fetch('/api/auth/logout', {
+    await fetch(apiUrl('/api/auth/logout'), {
       method: 'POST',
       credentials: 'include',
     });

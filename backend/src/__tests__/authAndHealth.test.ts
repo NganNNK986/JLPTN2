@@ -13,7 +13,7 @@ import {
 } from '../auth/crypto';
 import { type DbQueryable, type DbQueryResult, sanitizeErrorMessage } from '../db/pool';
 import { seedInitialAdmin } from '../db/seed';
-import { createApp } from '../../server';
+import { createApp } from '../server';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);

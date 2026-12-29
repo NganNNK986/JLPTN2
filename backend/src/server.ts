@@ -8,20 +8,20 @@ import {
   MAX_SOURCE_FILE_BYTES,
   sanitizeCitations,
   validatePublicArticleUrl,
-} from './src/utils/sourceExam';
-import { createAdminRouter, createAuthRouter } from './server/auth/routes';
-import { getClientIp, getUserAgent, writeAuditLog } from './server/auth/audit';
-import { createAuthMiddleware } from './server/auth/middleware';
-import { createByokRouter } from './server/byok/routes';
-import { getByokMasterKey, resolveUserGeminiApiKey } from './server/byok/service';
-import { createDecksRouter } from './server/decks/routes';
+} from './utils/sourceValidation';
+import { createAdminRouter, createAuthRouter } from './auth/routes';
+import { getClientIp, getUserAgent, writeAuditLog } from './auth/audit';
+import { createAuthMiddleware } from './auth/middleware';
+import { createByokRouter } from './byok/routes';
+import { getByokMasterKey, resolveUserGeminiApiKey } from './byok/service';
+import { createDecksRouter } from './decks/routes';
 import {
   type DbQueryable,
   getPool,
   pingDatabase,
   sanitizeErrorMessage,
-} from './server/db/pool';
-import { createProgressRouter } from './server/progress/routes';
+} from './db/pool';
+import { createProgressRouter } from './progress/routes';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -906,6 +906,27 @@ export function createApp(options?: {
   const geminiClientFactory = options?.geminiClientFactory ?? createDefaultGeminiClient;
   const { requireAuth, requireRole } = createAuthMiddleware(getDb);
   const app = express();
+  const allowedOrigins = (process.env.CORS_ORIGIN ?? 'http://localhost:5173')
+    .split(',')
+    .map((origin) => origin.trim())
+    .filter(Boolean);
+
+  app.use((req, res, next) => {
+    const origin = req.headers.origin;
+    if (origin && (allowedOrigins.includes('*') || allowedOrigins.includes(origin))) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Credentials', 'true');
+      res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization');
+    }
+    if (req.method === 'OPTIONS') {
+      res.sendStatus(204);
+      return;
+    }
+    next();
+  });
+
   app.use(express.json({ limit: '8mb' }));
 
   app.get('/api/health', async (_req, res) => {
@@ -1021,23 +1042,8 @@ export function createApp(options?: {
 async function startServer() {
   const app = createApp();
 
-  if (process.env.NODE_ENV !== 'production') {
-    const { createServer: createViteServer } = await import('vite');
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
-      appType: 'spa',
-    });
-    app.use(vite.middlewares);
-  } else {
-    const distDir = path.resolve(__dirname, 'dist');
-    app.use(express.static(distDir));
-    app.get('/{*splat}', (_req, res) => {
-      res.sendFile(path.join(distDir, 'index.html'));
-    });
-  }
-
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`N2 Dojo server running at http://localhost:${PORT}`);
+    console.log(`N2 Dojo API server running at http://localhost:${PORT}`);
   });
 }
 

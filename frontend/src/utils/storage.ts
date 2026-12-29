@@ -1,5 +1,6 @@
 import { AppState, DailyReviewLog, SkillType, SrsRecord } from '../types/jlpt';
 import { createStarterAppState } from '../data/starterDeck';
+import { apiUrl } from './api';
 import { organizeAllStudyPacks } from './packOrganizer';
 
 export const STORAGE_KEY = 'jlpt_n2_dojo_state_v1';
@@ -92,7 +93,7 @@ export interface RemoteProgressPayload {
 export async function fetchRemoteProgress(): Promise<RemoteProgressPayload | null> {
   if (typeof window === 'undefined') return null;
   try {
-    const response = await fetch('/api/progress', {
+    const response = await fetch(apiUrl('/api/progress'), {
       method: 'GET',
       credentials: 'include',
     });
@@ -131,7 +132,7 @@ export async function pushRemoteProgress(
         srs: item.srs,
       }));
 
-    const response = await fetch('/api/progress', {
+    const response = await fetch(apiUrl('/api/progress'), {
       method: 'PUT',
       credentials: 'include',
       headers: { 'Content-Type': 'application/json' },

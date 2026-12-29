@@ -9,6 +9,7 @@ import {
   StudySkillType,
 } from '../types/jlpt';
 import { createInitialSrs } from './srs';
+import { apiUrl } from './api';
 import { notifyUnauthorized } from './authClient';
 import {
   NormalizedSourceExamResult,
@@ -49,7 +50,7 @@ export interface ByokStatus {
 }
 
 export async function getByokStatus(): Promise<ByokStatus> {
-  const response = await fetch('/api/byok/status', {
+  const response = await fetch(apiUrl('/api/byok/status'), {
     method: 'GET',
     credentials: 'include',
   });
@@ -76,7 +77,7 @@ export async function getByokStatus(): Promise<ByokStatus> {
 }
 
 export async function saveByokKey(apiKey: string): Promise<ByokStatus> {
-  const response = await fetch('/api/byok/key', {
+  const response = await fetch(apiUrl('/api/byok/key'), {
     method: 'PUT',
     credentials: 'include',
     headers: { 'Content-Type': 'application/json' },
@@ -105,7 +106,7 @@ export async function saveByokKey(apiKey: string): Promise<ByokStatus> {
 }
 
 export async function deleteByokKey(): Promise<void> {
-  const response = await fetch('/api/byok/key', {
+  const response = await fetch(apiUrl('/api/byok/key'), {
     method: 'DELETE',
     credentials: 'include',
   });
@@ -129,7 +130,7 @@ export async function deleteByokKey(): Promise<void> {
 export async function generateStudyPackFromGemini(
   req: GeneratePackRequest
 ): Promise<GeneratePackResult> {
-  const response = await fetch('/api/gemini/generate', {
+  const response = await fetch(apiUrl('/api/gemini/generate'), {
     method: 'POST',
     credentials: 'include',
     headers: { 'Content-Type': 'application/json' },
@@ -293,7 +294,7 @@ export interface GenerateSourceExamRequest {
 export async function generateExamFromSource(
   req: GenerateSourceExamRequest
 ): Promise<NormalizedSourceExamResult> {
-  const response = await fetch('/api/gemini/generate', {
+  const response = await fetch(apiUrl('/api/gemini/generate'), {
     method: 'POST',
     credentials: 'include',
     headers: { 'Content-Type': 'application/json' },

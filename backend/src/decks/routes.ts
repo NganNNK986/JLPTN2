@@ -6,7 +6,9 @@ import { sanitizeErrorMessage } from '../db/pool';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const DEFAULT_ASSETS_DIR = path.resolve(__dirname, '../../public/assets/aistudio');
+const DEFAULT_ASSETS_DIR = process.env.DECKS_ASSETS_DIR
+  ? path.resolve(process.env.DECKS_ASSETS_DIR)
+  : path.resolve(__dirname, '../../data/decks');
 
 export interface AllowedDeckDescriptor {
   id: string;
