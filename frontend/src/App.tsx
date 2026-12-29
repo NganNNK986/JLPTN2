@@ -857,7 +857,13 @@ export default function App() {
         </div>
       )}
 
-      <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-8">
+      <main
+        className={
+          effectiveRole === 'guest'
+            ? 'flex-1 w-full'
+            : 'flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-8'
+        }
+      >
         {authUser?.mustChangePassword && !dismissedPasswordBanner && (
           <div
             role="status"
@@ -890,6 +896,9 @@ export default function App() {
           <GuestLandingView
             watermark={watermarkIdentity}
             requireAdminApproval={authConfig.requireAdminApproval}
+            isOffline={isOffline}
+            theme={theme}
+            onToggleTheme={handleToggleTheme}
             onOpenLogin={() => {
               setLoginReason(null);
               setShowRegisterModal(false);
@@ -1073,33 +1082,39 @@ export default function App() {
         </div>
       )}
 
-      <footer className="border-t border-hairline bg-washi py-5 px-4 sm:px-6">
-        <div className="max-w-6xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-ink-muted">
-          <span>N2 道場 — Lộ trình ôn thi JLPT N2 (1.000 Kanji · 6.000 Từ vựng · 200 Ngữ pháp)</span>
-          <div className="flex flex-wrap items-center gap-4">
-            <span>Lưu cục bộ · Xuất/nhập JSON & CSV</span>
-            <button
-              type="button"
-              data-testid="theme-toggle"
-              onClick={handleToggleTheme}
-              aria-label={theme === 'dark' ? 'Chuyển sang giao diện sáng' : 'Chuyển sang giao diện tối'}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-ink bg-paper hover:bg-surface-hover border border-hairline rounded-md transition-colors cursor-pointer"
-            >
-              {theme === 'dark' ? (
-                <>
-                  <Sun className="w-3.5 h-3.5 text-ochre" />
-                  <span>Giao diện sáng</span>
-                </>
-              ) : (
-                <>
-                  <Moon className="w-3.5 h-3.5 text-indigo-jp" />
-                  <span>Giao diện tối</span>
-                </>
-              )}
-            </button>
+      {effectiveRole !== 'guest' && (
+        <footer className="border-t border-hairline bg-washi py-5 px-4 sm:px-6">
+          <div className="max-w-6xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-ink-muted">
+            <span>
+              N2 道場 — Lộ trình ôn thi JLPT N2 (1.000 Kanji · 6.000 Từ vựng · 200 Ngữ pháp)
+            </span>
+            <div className="flex flex-wrap items-center gap-4">
+              <span>Lưu cục bộ · Xuất/nhập JSON & CSV</span>
+              <button
+                type="button"
+                data-testid="theme-toggle"
+                onClick={handleToggleTheme}
+                aria-label={
+                  theme === 'dark' ? 'Chuyển sang giao diện sáng' : 'Chuyển sang giao diện tối'
+                }
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-ink bg-paper hover:bg-surface-hover border border-hairline rounded-md transition-colors cursor-pointer"
+              >
+                {theme === 'dark' ? (
+                  <>
+                    <Sun className="w-3.5 h-3.5 text-ochre" />
+                    <span>Giao diện sáng</span>
+                  </>
+                ) : (
+                  <>
+                    <Moon className="w-3.5 h-3.5 text-indigo-jp" />
+                    <span>Giao diện tối</span>
+                  </>
+                )}
+              </button>
+            </div>
           </div>
-        </div>
-      </footer>
+        </footer>
+      )}
     </div>
   );
 }

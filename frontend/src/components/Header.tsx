@@ -73,15 +73,20 @@ export function Header({
   };
 
   return (
-    <header className="no-print sticky top-0 z-30 bg-washi/95 backdrop-blur-sm border-b border-hairline">
-      <div className="max-w-6xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-6">
-        {/* Zone 1: Brand wordmark */}
+    <header className="no-print sticky top-0 z-30 bg-washi border-b-2 border-hairline">
+      <div className="max-w-[1200px] mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-6">
+        {/* Zone 1: Brand logo + wordmark */}
         <button
           type="button"
           onClick={() => handleNav('dashboard')}
-          className="font-jp text-lg font-bold tracking-tight text-ink hover:text-indigo-jp transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-indigo-jp"
+          className="inline-flex items-center gap-2.5 text-ink hover:text-indigo-jp transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-indigo-jp"
         >
-          N2 道場
+          <img
+            src="/assets/n2-dojo-logo.png"
+            alt="Logo N2 道場"
+            className="w-9 h-9 rounded-[10px] object-contain bg-white p-0.5 border-2 border-hairline shrink-0"
+          />
+          <span className="font-jp text-lg font-bold tracking-tight">N2 道場</span>
         </button>
 
         {/* Zone 2: Role-aware navigation links */}
@@ -209,9 +214,9 @@ export function Header({
                 <button
                   type="button"
                   onClick={onOpenLogin}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-ink bg-paper hover:bg-surface-hover border border-hairline rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold uppercase tracking-[0.04em] text-indigo-jp bg-paper hover:bg-subtle border-2 border-hairline hover:border-indigo-jp rounded-[12px] transition-colors whitespace-nowrap cursor-pointer"
                 >
-                  <LogIn className="w-3.5 h-3.5 text-indigo-jp" />
+                  <LogIn className="w-3.5 h-3.5" />
                   <span>Đăng nhập</span>
                 </button>
               )}
@@ -219,7 +224,7 @@ export function Header({
                 <button
                   type="button"
                   onClick={onOpenRegister}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-indigo-jp hover:bg-indigo-jp-hover rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold uppercase tracking-[0.04em] text-white bg-indigo-jp hover:bg-indigo-jp-hover border-2 border-indigo-jp rounded-[12px] transition-colors whitespace-nowrap cursor-pointer"
                 >
                   <UserPlus className="w-3.5 h-3.5" />
                   <span>Đăng ký tài khoản</span>
