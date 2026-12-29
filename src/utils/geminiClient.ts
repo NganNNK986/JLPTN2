@@ -9,10 +9,23 @@ import {
   StudySkillType,
 } from '../types/jlpt';
 import { createInitialSrs } from './srs';
+import { notifyUnauthorized } from './authClient';
 import {
   NormalizedSourceExamResult,
   normalizeSourceExamPayload,
 } from './sourceExam';
+
+export class ApiRequestError extends Error {
+  status?: number;
+  code?: string;
+
+  constructor(message: string, status?: number, code?: string) {
+    super(message);
+    this.name = 'ApiRequestError';
+    this.status = status;
+    this.code = code;
+  }
+}
 
 export interface GeneratePackRequest {
   skill: SkillType;
@@ -42,10 +55,17 @@ export async function getByokStatus(): Promise<ByokStatus> {
   });
   const payload = (await response.json().catch(() => ({}))) as Record<string, unknown>;
   if (!response.ok) {
-    throw new Error(
+    const message =
       typeof payload?.error === 'string'
         ? payload.error
-        : `Không thể kiểm tra trạng thái BYOK (${response.status}).`
+        : `Không thể kiểm tra trạng thái BYOK (${response.status}).`;
+    if (response.status === 401) {
+      notifyUnauthorized(message);
+    }
+    throw new ApiRequestError(
+      message,
+      response.status,
+      typeof payload?.code === 'string' ? payload.code : undefined
     );
   }
   return {
@@ -64,10 +84,17 @@ export async function saveByokKey(apiKey: string): Promise<ByokStatus> {
   });
   const payload = (await response.json().catch(() => ({}))) as Record<string, unknown>;
   if (!response.ok) {
-    throw new Error(
+    const message =
       typeof payload?.error === 'string'
         ? payload.error
-        : `Không thể lưu khóa Gemini BYOK (${response.status}).`
+        : `Không thể lưu khóa Gemini BYOK (${response.status}).`;
+    if (response.status === 401) {
+      notifyUnauthorized(message);
+    }
+    throw new ApiRequestError(
+      message,
+      response.status,
+      typeof payload?.code === 'string' ? payload.code : undefined
     );
   }
   return {
@@ -84,10 +111,17 @@ export async function deleteByokKey(): Promise<void> {
   });
   const payload = (await response.json().catch(() => ({}))) as Record<string, unknown>;
   if (!response.ok) {
-    throw new Error(
+    const message =
       typeof payload?.error === 'string'
         ? payload.error
-        : `Không thể xóa khóa Gemini BYOK (${response.status}).`
+        : `Không thể xóa khóa Gemini BYOK (${response.status}).`;
+    if (response.status === 401) {
+      notifyUnauthorized(message);
+    }
+    throw new ApiRequestError(
+      message,
+      response.status,
+      typeof payload?.code === 'string' ? payload.code : undefined
     );
   }
 }
@@ -102,12 +136,19 @@ export async function generateStudyPackFromGemini(
     body: JSON.stringify({ mode: 'pack', ...req }),
   });
 
-  const payload = await response.json().catch(() => ({}));
+  const payload = (await response.json().catch(() => ({}))) as Record<string, unknown>;
   if (!response.ok) {
-    throw new Error(
+    const message =
       typeof payload?.error === 'string'
         ? payload.error
-        : `Máy chủ trả về lỗi (${response.status}). Vui lòng thử lại.`
+        : `Máy chủ trả về lỗi (${response.status}). Vui lòng thử lại.`;
+    if (response.status === 401) {
+      notifyUnauthorized(message);
+    }
+    throw new ApiRequestError(
+      message,
+      response.status,
+      typeof payload?.code === 'string' ? payload.code : undefined
     );
   }
 
@@ -261,10 +302,17 @@ export async function generateExamFromSource(
 
   const payload = (await response.json().catch(() => ({}))) as Record<string, unknown>;
   if (!response.ok) {
-    throw new Error(
+    const message =
       typeof payload?.error === 'string'
         ? payload.error
-        : `Máy chủ trả về lỗi (${response.status}). Vui lòng thử lại.`
+        : `Máy chủ trả về lỗi (${response.status}). Vui lòng thử lại.`;
+    if (response.status === 401) {
+      notifyUnauthorized(message);
+    }
+    throw new ApiRequestError(
+      message,
+      response.status,
+      typeof payload?.code === 'string' ? payload.code : undefined
     );
   }
 

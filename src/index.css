@@ -110,3 +110,40 @@
     transition: none;
   }
 }
+
+/* System watermark layer (screen & print/export) */
+.watermark-layer {
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+  background-repeat: repeat;
+  background-position: 0 0;
+}
+
+.watermark-print-global {
+  display: none;
+}
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+
+  .watermark-layer {
+    display: block !important;
+    opacity: 0.16 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .watermark-print-global {
+    display: block !important;
+    position: fixed !important;
+    inset: 0 !important;
+    z-index: 9999 !important;
+    pointer-events: none !important;
+    opacity: 0.14 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+}

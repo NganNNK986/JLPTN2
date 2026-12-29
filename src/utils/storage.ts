@@ -114,7 +114,7 @@ export async function fetchRemoteProgress(): Promise<RemoteProgressPayload | nul
 
 export async function pushRemoteProgress(
   state: AppState
-): Promise<{ ok: boolean; offline?: boolean }> {
+): Promise<{ ok: boolean; offline?: boolean; unauthorized?: boolean }> {
   if (typeof window === 'undefined') return { ok: false, offline: true };
   try {
     const reviewedItems = state.items
@@ -143,8 +143,11 @@ export async function pushRemoteProgress(
       }),
     });
 
+    if (response.status === 401) {
+      return { ok: false, unauthorized: true };
+    }
     if (!response.ok) {
-      return { ok: false, offline: response.status === 401 || response.status >= 500 };
+      return { ok: false, offline: response.status >= 500 };
     }
     return { ok: true };
   } catch {

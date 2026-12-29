@@ -173,6 +173,7 @@ export function createAuthRouter(getDb: () => DbQueryable | null): express.Route
       res.status(200).json({
         user: toSafeUser({ ...userRow, last_login_at: nowIso }),
         token,
+        sessionCode: sessionId.slice(0, 8).toUpperCase(),
         expiresAt: expiresAt.toISOString(),
       });
     } catch (err) {
@@ -222,7 +223,10 @@ export function createAuthRouter(getDb: () => DbQueryable | null): express.Route
   });
 
   router.get('/me', requireAuth, (req, res) => {
-    res.status(200).json({ user: req.user });
+    res.status(200).json({
+      user: req.user,
+      sessionCode: req.sessionId ? req.sessionId.slice(0, 8).toUpperCase() : null,
+    });
   });
 
   return router;

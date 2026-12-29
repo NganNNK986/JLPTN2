@@ -27,6 +27,8 @@ import {
 import { buildQuestionsFromSourceExam } from '../utils/sourceExam';
 import { speakJapanese, stopJapaneseSpeech } from '../utils/speech';
 import { compareTopicNames } from '../utils/importExport';
+import { type WatermarkIdentity } from '../utils/watermark';
+import { WatermarkLayer } from './WatermarkLayer';
 
 interface QuizViewProps {
   items: StudyItem[];
@@ -36,6 +38,7 @@ interface QuizViewProps {
   initialMode?: QuizMode;
   activeSourceExam?: GeneratedSourceExam | null;
   speechRate: number;
+  watermark?: WatermarkIdentity;
   onRecordQuizResult: (correct: boolean, readingId?: string) => void;
   onClearSourceExam?: () => void;
   onOpenGenerator: () => void;
@@ -65,6 +68,7 @@ export function QuizView({
   initialMode = 'mixed',
   activeSourceExam = null,
   speechRate,
+  watermark,
   onRecordQuizResult,
   onClearSourceExam,
   onOpenGenerator,
@@ -313,7 +317,8 @@ export function QuizView({
   const renderChoiceBadge = (idx: number) => `${idx + 1}`;
 
   return (
-    <div className="space-y-6">
+    <div className="relative space-y-6">
+      <WatermarkLayer watermark={watermark} scopeLabel="QUIZ" />
       {/* Mode Selector Bar */}
       <div className="bg-paper border border-hairline rounded-xl p-4 sm:p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">

@@ -1,11 +1,18 @@
 import { useState } from 'react';
-import { Menu, X } from 'lucide-react';
+import { KeyRound, LogIn, LogOut, Menu, User, WifiOff, X } from 'lucide-react';
 import { AppView } from '../types/jlpt';
+import { type AuthUser } from '../utils/authClient';
 
 interface HeaderProps {
   activeView: AppView;
+  authUser?: AuthUser | null;
+  byokConfigured?: boolean;
+  isOffline?: boolean;
   onNavigate: (view: AppView) => void;
   onStartQuickStudy: () => void;
+  onOpenLogin?: () => void;
+  onOpenByok?: () => void;
+  onLogout?: () => void;
 }
 
 const NAV_ITEMS: { id: AppView; label: string }[] = [
@@ -16,7 +23,17 @@ const NAV_ITEMS: { id: AppView; label: string }[] = [
   { id: 'library', label: 'Kho từ' },
 ];
 
-export function Header({ activeView, onNavigate, onStartQuickStudy }: HeaderProps) {
+export function Header({
+  activeView,
+  authUser = null,
+  byokConfigured = false,
+  isOffline = false,
+  onNavigate,
+  onStartQuickStudy,
+  onOpenLogin,
+  onOpenByok,
+  onLogout,
+}: HeaderProps) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const handleNav = (view: AppView) => {
@@ -25,7 +42,7 @@ export function Header({ activeView, onNavigate, onStartQuickStudy }: HeaderProp
   };
 
   return (
-    <header className="sticky top-0 z-30 bg-washi/95 backdrop-blur-sm border-b border-hairline">
+    <header className="no-print sticky top-0 z-30 bg-washi/95 backdrop-blur-sm border-b border-hairline">
       <div className="max-w-6xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-8">
         {/* Zone 1: Single-element brand wordmark */}
         <button
@@ -64,8 +81,74 @@ export function Header({ activeView, onNavigate, onStartQuickStudy }: HeaderProp
           })}
         </nav>
 
-        {/* Zone 3: 1 primary action */}
+        {/* Zone 3: Account / BYOK + Primary action */}
         <div className="flex items-center gap-2 shrink-0">
+          {authUser ? (
+            <div className="hidden sm:flex items-center gap-1.5">
+              {onOpenByok && (
+                <button
+                  type="button"
+                  onClick={onOpenByok}
+                  title={
+                    byokConfigured
+                      ? 'Khóa Gemini BYOK đã cấu hình'
+                      : 'Chưa cấu hình khóa Gemini BYOK — bấm để thêm'
+                  }
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-ink bg-paper hover:bg-surface-hover border border-hairline rounded-lg transition-colors cursor-pointer"
+                >
+                  <KeyRound className="w-3.5 h-3.5 text-indigo-jp" />
+                  <span>BYOK</span>
+                  <span
+                    aria-hidden="true"
+                    className={`w-2 h-2 rounded-full ${byokConfigured ? 'bg-pine' : 'bg-ochre'}`}
+                  />
+                </button>
+              )}
+
+              <span
+                title={`${authUser.email} (${authUser.role})`}
+                className="hidden lg:inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs text-ink-muted bg-subtle border border-hairline rounded-lg max-w-[160px]"
+              >
+                <User className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">{authUser.displayName || authUser.email}</span>
+              </span>
+
+              {onLogout && (
+                <button
+                  type="button"
+                  onClick={onLogout}
+                  title="Đăng xuất"
+                  aria-label="Đăng xuất"
+                  className="p-2 text-ink-muted hover:text-hanko hover:bg-surface-hover rounded-lg transition-colors cursor-pointer"
+                >
+                  <LogOut className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+          ) : (
+            <div className="hidden sm:flex items-center gap-1.5">
+              {isOffline && (
+                <span
+                  title="Đang hoạt động ngoại tuyến (lưu cục bộ)"
+                  className="inline-flex items-center gap-1 px-2 py-1 text-[11px] text-ink-muted bg-subtle border border-hairline rounded-md"
+                >
+                  <WifiOff className="w-3 h-3" />
+                  <span>Offline</span>
+                </span>
+              )}
+              {onOpenLogin && (
+                <button
+                  type="button"
+                  onClick={onOpenLogin}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-ink bg-paper hover:bg-surface-hover border border-hairline rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  <LogIn className="w-3.5 h-3.5 text-indigo-jp" />
+                  <span>Đăng nhập</span>
+                </button>
+              )}
+            </div>
+          )}
+
           <button
             type="button"
             onClick={onStartQuickStudy}
@@ -109,6 +192,52 @@ export function Header({ activeView, onNavigate, onStartQuickStudy }: HeaderProp
                 </button>
               );
             })}
+            <div className="pt-3 pb-1 flex flex-wrap items-center gap-2">
+              {authUser ? (
+                <>
+                  {onOpenByok && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMobileMenuOpen(false);
+                        onOpenByok();
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-ink bg-washi border border-hairline rounded-lg cursor-pointer"
+                    >
+                      <KeyRound className="w-3.5 h-3.5 text-indigo-jp" />
+                      <span>Cài đặt BYOK ({byokConfigured ? 'Đã có' : 'Chưa có'})</span>
+                    </button>
+                  )}
+                  {onLogout && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMobileMenuOpen(false);
+                        onLogout();
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-hanko bg-hanko/10 border border-hanko/30 rounded-lg cursor-pointer"
+                    >
+                      <LogOut className="w-3.5 h-3.5" />
+                      <span>Đăng xuất</span>
+                    </button>
+                  )}
+                </>
+              ) : (
+                onOpenLogin && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      onOpenLogin();
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-ink bg-washi border border-hairline rounded-lg cursor-pointer"
+                  >
+                    <LogIn className="w-3.5 h-3.5 text-indigo-jp" />
+                    <span>Đăng nhập</span>
+                  </button>
+                )
+              )}
+            </div>
           </div>
         </nav>
       )}

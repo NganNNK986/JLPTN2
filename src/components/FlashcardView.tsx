@@ -25,12 +25,15 @@ import {
   previewNextIntervals,
   shuffleIds,
 } from '../utils/studyAnalytics';
+import { type WatermarkIdentity } from '../utils/watermark';
+import { WatermarkLayer } from './WatermarkLayer';
 
 interface FlashcardViewProps {
   items: StudyItem[];
   packs: StudyPackMeta[];
   initialPackId?: string;
   speechRate: number;
+  watermark?: WatermarkIdentity;
   onChangeSpeechRate: (rate: number) => void;
   onGradeItem: (itemId: string, rating: ReviewRating) => void;
   onRestoreItemSrs: (itemId: string, previousSrs: SrsRecord, ratingUndone: ReviewRating) => void;
@@ -62,6 +65,7 @@ export function FlashcardView({
   packs,
   initialPackId = 'all',
   speechRate,
+  watermark,
   onChangeSpeechRate,
   onGradeItem,
   onRestoreItemSrs,
@@ -318,7 +322,8 @@ export function FlashcardView({
   };
 
   return (
-    <div className="space-y-6">
+    <div className="relative space-y-6">
+      <WatermarkLayer watermark={watermark} scopeLabel="FLASHCARD" />
       {/* Top Workspace Toolbar */}
       <div className="bg-paper border border-hairline rounded-xl px-4 py-3 space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2.5">

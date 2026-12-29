@@ -26,12 +26,16 @@ import {
   validatePublicArticleUrl,
   validateUploadedSourceFile,
 } from '../utils/sourceExam';
-import { generateExamFromSource } from '../utils/geminiClient';
+import { ApiRequestError, generateExamFromSource } from '../utils/geminiClient';
 import { speakJapanese } from '../utils/speech';
+import { type WatermarkIdentity } from '../utils/watermark';
+import { WatermarkLayer } from './WatermarkLayer';
 
 interface SourceExamStudioProps {
   sourceExams: GeneratedSourceExam[];
   speechRate: number;
+  watermark?: WatermarkIdentity;
+  onOpenByokSettings?: () => void;
   onSaveSourceExam: (result: NormalizedSourceExamResult) => {
     addedItems: number;
     addedStars: number;
@@ -81,6 +85,8 @@ function readFileAsBase64(file: File): Promise<string> {
 export function SourceExamStudio({
   sourceExams,
   speechRate,
+  watermark,
+  onOpenByokSettings,
   onSaveSourceExam,
   onPlaySourceExam,
 }: SourceExamStudioProps) {
@@ -102,6 +108,7 @@ export function SourceExamStudio({
   const [focusNote, setFocusNote] = useState<string>('');
   const [isGenerating, setIsGenerating] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [errorNeedsByok, setErrorNeedsByok] = useState(false);
   const [lastResult, setLastResult] = useState<{
     normalized: NormalizedSourceExamResult;
     savedCounts: { addedItems: number; addedStars: number; addedPassages: number };
@@ -189,6 +196,7 @@ export function SourceExamStudio({
       const savedCounts = onSaveSourceExam(normalized);
       setLastResult({ normalized, savedCounts });
     } catch (err) {
+      setErrorNeedsByok(err instanceof ApiRequestError && err.code === 'BYOK_KEY_REQUIRED');
       setErrorMessage(
         err instanceof Error
           ? err.message
@@ -200,7 +208,8 @@ export function SourceExamStudio({
   };
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+    <div className="relative grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+      <WatermarkLayer watermark={watermark} scopeLabel="SOURCE-EXAM" />
       {/* Left: Source Input & Exam Configuration Form */}
       <form
         onSubmit={handleSubmit}
@@ -492,10 +501,21 @@ export function SourceExamStudio({
           <div
             role="alert"
             data-testid="source-exam-error"
-            className="flex items-start gap-2.5 p-3.5 rounded-lg bg-hanko/10 border border-hanko/30 text-xs text-hanko"
+            className="flex flex-col gap-2 p-3.5 rounded-lg bg-hanko/10 border border-hanko/30 text-xs text-hanko"
           >
-            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-            <span>{errorMessage}</span>
+            <div className="flex items-start gap-2.5">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{errorMessage}</span>
+            </div>
+            {errorNeedsByok && onOpenByokSettings && (
+              <button
+                type="button"
+                onClick={onOpenByokSettings}
+                className="self-start px-3 py-1.5 rounded-md bg-indigo-jp hover:bg-indigo-jp-hover text-white text-xs font-medium transition-colors cursor-pointer"
+              >
+                Cấu hình khóa Gemini BYOK ngay
+              </button>
+            )}
           </div>
         )}
 

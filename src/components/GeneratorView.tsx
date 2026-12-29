@@ -17,10 +17,12 @@ import {
   StudyPackMeta,
   TOPIC_PRESETS,
 } from '../types/jlpt';
-import { GeneratePackResult, generateStudyPackFromGemini } from '../utils/geminiClient';
+import { ApiRequestError, GeneratePackResult, generateStudyPackFromGemini } from '../utils/geminiClient';
 import { NormalizedSourceExamResult } from '../utils/sourceExam';
 import { speakJapanese } from '../utils/speech';
+import { type WatermarkIdentity } from '../utils/watermark';
 import { SourceExamStudio } from './SourceExamStudio';
+import { WatermarkLayer } from './WatermarkLayer';
 
 export type GeneratorTab = 'source_exam' | 'topic_pack';
 
@@ -30,6 +32,8 @@ interface GeneratorViewProps {
   sourceExams: GeneratedSourceExam[];
   initialTab?: GeneratorTab;
   speechRate: number;
+  watermark?: WatermarkIdentity;
+  onOpenByokSettings?: () => void;
   onSaveGeneratedPack: (result: GeneratePackResult) => {
     addedCount: number;
     skippedCount: number;
@@ -49,6 +53,8 @@ export function GeneratorView({
   sourceExams,
   initialTab = 'source_exam',
   speechRate,
+  watermark,
+  onOpenByokSettings,
   onSaveGeneratedPack,
   onSaveSourceExam,
   onPlaySourceExam,
@@ -62,6 +68,7 @@ export function GeneratorView({
 
   const [isGenerating, setIsGenerating] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [errorNeedsByok, setErrorNeedsByok] = useState(false);
   const [lastResult, setLastResult] = useState<{
     result: GeneratePackResult;
     addedCount: number;
@@ -89,6 +96,7 @@ export function GeneratorView({
 
     setIsGenerating(true);
     setErrorMessage(null);
+    setErrorNeedsByok(false);
 
     try {
       const excludeTerms =
@@ -110,6 +118,7 @@ export function GeneratorView({
       const { addedCount, skippedCount } = onSaveGeneratedPack(generated);
       setLastResult({ result: generated, addedCount, skippedCount });
     } catch (err) {
+      setErrorNeedsByok(err instanceof ApiRequestError && err.code === 'BYOK_KEY_REQUIRED');
       setErrorMessage(
         err instanceof Error
           ? err.message
@@ -125,7 +134,8 @@ export function GeneratorView({
   const geminiPacks = packs.filter((p) => p.source === 'gemini');
 
   return (
-    <div className="space-y-6">
+    <div className="relative space-y-6">
+      <WatermarkLayer watermark={watermark} scopeLabel="AI-PACK" />
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
         <div className="space-y-1">
           <h1 className="text-xl sm:text-2xl font-semibold text-ink">
@@ -180,6 +190,8 @@ export function GeneratorView({
         <SourceExamStudio
           sourceExams={sourceExams}
           speechRate={speechRate}
+          watermark={watermark}
+          onOpenByokSettings={onOpenByokSettings}
           onSaveSourceExam={onSaveSourceExam}
           onPlaySourceExam={onPlaySourceExam}
         />
@@ -298,10 +310,21 @@ export function GeneratorView({
           {errorMessage && (
             <div
               role="alert"
-              className="flex items-start gap-2.5 p-3.5 rounded-lg bg-hanko/10 border border-hanko/30 text-xs text-hanko"
+              className="flex flex-col gap-2 p-3.5 rounded-lg bg-hanko/10 border border-hanko/30 text-xs text-hanko"
             >
-              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-              <span>{errorMessage}</span>
+              <div className="flex items-start gap-2.5">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{errorMessage}</span>
+              </div>
+              {errorNeedsByok && onOpenByokSettings && (
+                <button
+                  type="button"
+                  onClick={onOpenByokSettings}
+                  className="self-start px-3 py-1.5 rounded-md bg-indigo-jp hover:bg-indigo-jp-hover text-white text-xs font-medium transition-colors cursor-pointer"
+                >
+                  Cấu hình khóa Gemini BYOK ngay
+                </button>
+              )}
             </div>
           )}
 

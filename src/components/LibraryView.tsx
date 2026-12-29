@@ -31,9 +31,12 @@ import {
 } from '../utils/importExport';
 import { createInitialSrs } from '../utils/srs';
 import { speakJapanese } from '../utils/speech';
+import { type WatermarkIdentity } from '../utils/watermark';
+import { WatermarkLayer } from './WatermarkLayer';
 
 interface LibraryViewProps {
   state: AppState;
+  watermark?: WatermarkIdentity;
   onAddItemsBatch: (summary: ImportSummary, packName: string, defaultSkill: StudySkillType) => void;
   onAddManualItem: (item: StudyItem) => void;
   onUpdateItem: (item: StudyItem) => void;
@@ -57,6 +60,7 @@ function triggerDownload(filename: string, content: string, mimeType: string) {
 
 export function LibraryView({
   state,
+  watermark,
   onAddItemsBatch,
   onAddManualItem,
   onUpdateItem,
@@ -317,7 +321,8 @@ export function LibraryView({
   };
 
   return (
-    <div className="space-y-6">
+    <div className="relative space-y-6">
+      <WatermarkLayer watermark={watermark} scopeLabel="LIBRARY-EXPORT" />
       {/* Header + Import/Export Action Row */}
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
         <div>

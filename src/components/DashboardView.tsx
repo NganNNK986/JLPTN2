@@ -24,9 +24,12 @@ import {
   formatDateISO,
 } from '../utils/srs';
 import { computePackProgress, computeRecentActivity } from '../utils/studyAnalytics';
+import { type WatermarkIdentity } from '../utils/watermark';
+import { WatermarkLayer } from './WatermarkLayer';
 
 interface DashboardViewProps {
   state: AppState;
+  watermark?: WatermarkIdentity;
   onUpdateExamDate: (newDate: string) => void;
   onNavigate: (view: AppView) => void;
   onStudyPack: (pack: StudyPackMeta) => void;
@@ -36,6 +39,7 @@ interface DashboardViewProps {
 
 export function DashboardView({
   state,
+  watermark,
   onUpdateExamDate,
   onNavigate,
   onStudyPack,
@@ -113,7 +117,8 @@ export function DashboardView({
   };
 
   return (
-    <div className="space-y-9">
+    <div className="relative space-y-9">
+      <WatermarkLayer watermark={watermark} scopeLabel="DASHBOARD" />
       {/* Focal Anchor: Exam Countdown & Daily Study Readiness (Asymmetric Split, Zero Card-in-Card) */}
       <section className="bg-paper border border-hairline rounded-xl p-6 sm:p-8">
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-stretch">

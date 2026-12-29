@@ -30,14 +30,29 @@ import {
   parseBySkillDeckPayload,
 } from './utils/importExport';
 import { organizeAllStudyPacks } from './utils/packOrganizer';
-import { GeneratePackResult } from './utils/geminiClient';
+import {
+  ByokStatus,
+  GeneratePackResult,
+  getByokStatus,
+} from './utils/geminiClient';
+import {
+  type AuthUser,
+  fetchCurrentSession,
+  getOrCreateLocalSessionCode,
+  logoutSession,
+  notifyUnauthorized,
+  subscribeUnauthorized,
+} from './utils/authClient';
 import { NormalizedSourceExamResult } from './utils/sourceExam';
+import { type WatermarkIdentity } from './utils/watermark';
 import { Header } from './components/Header';
 import { DashboardView } from './components/DashboardView';
 import { FlashcardView } from './components/FlashcardView';
 import { QuizView } from './components/QuizView';
 import { GeneratorTab, GeneratorView } from './components/GeneratorView';
 import { LibraryView } from './components/LibraryView';
+import { WatermarkLayer } from './components/WatermarkLayer';
+import { ByokSettingsModal, LoginModal } from './components/AuthByokModals';
 
 const THEME_STORAGE_KEY = 'jlpt_n2_theme';
 
@@ -58,6 +73,16 @@ export default function App() {
   });
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+
+  // Auth, BYOK, offline & watermark session state
+  const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [sessionCode, setSessionCode] = useState<string>(() => getOrCreateLocalSessionCode());
+  const [isOffline, setIsOffline] = useState(false);
+  const [byokStatus, setByokStatus] = useState<ByokStatus | null>(null);
+  const [byokLoading, setByokLoading] = useState(false);
+  const [showLoginModal, setShowLoginModal] = useState(false);
+  const [loginReason, setLoginReason] = useState<string | null>(null);
+  const [showByokModal, setShowByokModal] = useState(false);
 
   const showToast = useCallback((message: string) => {
     setToastMessage(message);
@@ -102,32 +127,111 @@ export default function App() {
     }
   }, [state]);
 
-  // Non-blocking initial pull of authenticated user's SRS & analytics from PostgreSQL
+  // Subscribe to global 401 events to smoothly reopen login while preserving localStorage data
+  useEffect(() => {
+    return subscribeUnauthorized((reason) => {
+      setAuthUser(null);
+      setByokStatus(null);
+      setShowByokModal(false);
+      setSessionCode(getOrCreateLocalSessionCode());
+      setLoginReason(reason);
+      setShowLoginModal(true);
+    });
+  }, []);
+
+  const refreshByokStatus = useCallback(async () => {
+    setByokLoading(true);
+    try {
+      const next = await getByokStatus();
+      setByokStatus(next);
+    } catch {
+      // 401 handled by global subscriber; offline/other errors keep current UI usable
+    } finally {
+      setByokLoading(false);
+    }
+  }, []);
+
+  // Non-blocking initial session check + remote progress pull (falls back cleanly to localStorage offline)
   const hasMountedProgressSyncRef = useRef(false);
   useEffect(() => {
     let cancelled = false;
-    fetchRemoteProgress().then((remote) => {
-      if (cancelled || !remote) return;
-      setState((prev) => mergeRemoteProgressIntoState(prev, remote));
+    fetchCurrentSession().then(async (session) => {
+      if (cancelled) return;
+      if (session.user) {
+        setAuthUser(session.user);
+        setSessionCode(session.sessionCode ?? getOrCreateLocalSessionCode());
+        setIsOffline(false);
+        void refreshByokStatus();
+        const remote = await fetchRemoteProgress();
+        if (!cancelled && remote) {
+          setState((prev) => mergeRemoteProgressIntoState(prev, remote));
+        }
+      } else {
+        setAuthUser(null);
+        setIsOffline(session.offline);
+      }
     });
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [refreshByokStatus]);
 
-  // Debounced background push of SRS & analytics to PostgreSQL (silent offline fallback)
+  // Debounced background push of SRS & analytics to PostgreSQL when logged in (silent offline fallback)
   useEffect(() => {
     if (!hasMountedProgressSyncRef.current) {
       hasMountedProgressSyncRef.current = true;
       return;
     }
+    if (!authUser) {
+      return;
+    }
     const timer = window.setTimeout(() => {
-      void pushRemoteProgress(state);
+      void pushRemoteProgress(state).then((res) => {
+        if (res.unauthorized) {
+          notifyUnauthorized('Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại để tiếp tục đồng bộ.');
+        } else if (res.offline) {
+          setIsOffline(true);
+        } else if (res.ok) {
+          setIsOffline(false);
+        }
+      });
     }, 1500);
     return () => {
       window.clearTimeout(timer);
     };
-  }, [state.items, state.dailyLogs, state.examDate, state.speechRate]);
+  }, [authUser, state.items, state.dailyLogs, state.examDate, state.speechRate]);
+
+  const handleLoginSuccess = useCallback(
+    async (result: { user: AuthUser; sessionCode: string }) => {
+      setAuthUser(result.user);
+      setSessionCode(result.sessionCode);
+      setIsOffline(false);
+      setShowLoginModal(false);
+      setLoginReason(null);
+      showToast(`Đã đăng nhập với tài khoản ${result.user.email}`);
+      void refreshByokStatus();
+      const remote = await fetchRemoteProgress();
+      if (remote) {
+        setState((prev) => {
+          const merged = mergeRemoteProgressIntoState(prev, remote);
+          void pushRemoteProgress(merged);
+          return merged;
+        });
+      } else {
+        void pushRemoteProgress(state);
+      }
+    },
+    [refreshByokStatus, showToast, state]
+  );
+
+  const handleLogout = useCallback(async () => {
+    await logoutSession();
+    setAuthUser(null);
+    setByokStatus(null);
+    setShowByokModal(false);
+    setSessionCode(getOrCreateLocalSessionCode());
+    showToast('Đã đăng xuất. Dữ liệu cục bộ vẫn được giữ an toàn.');
+  }, [showToast]);
 
   // Hydrate the built-in JLPT N2 Kanji deck (2,029 entries across Tuần 1 – Tuần 8) once,
   // preserving existing starter examples and any user SRS progress in localStorage.
@@ -590,10 +694,19 @@ export default function App() {
     ? (state.sourceExams ?? []).find((e) => e.id === activeSourceExamId) ?? null
     : null;
 
+  const watermarkIdentity: WatermarkIdentity = {
+    userIdentity: authUser ? `${authUser.email} (${authUser.role})` : 'OFFLINE-GUEST',
+    sessionCode,
+  };
+
   return (
     <div className="min-h-screen flex flex-col bg-washi text-ink transition-colors duration-200">
+      <WatermarkLayer watermark={watermarkIdentity} scopeLabel="PRINT" printGlobal />
       <Header
         activeView={activeView}
+        authUser={authUser}
+        byokConfigured={Boolean(byokStatus?.configured)}
+        isOffline={isOffline}
         onNavigate={(view) => {
           if (view === 'flashcard') setFlashcardPackId('all');
           if (view === 'quiz') setActiveSourceExamId(null);
@@ -603,6 +716,17 @@ export default function App() {
           setFlashcardPackId('all');
           setActiveView('flashcard');
         }}
+        onOpenLogin={() => {
+          setLoginReason(null);
+          setShowLoginModal(true);
+        }}
+        onOpenByok={() => {
+          setShowByokModal(true);
+          if (authUser) {
+            void refreshByokStatus();
+          }
+        }}
+        onLogout={() => void handleLogout()}
       />
 
       {storageWarning && (
@@ -618,6 +742,7 @@ export default function App() {
         {activeView === 'dashboard' && (
           <DashboardView
             state={state}
+            watermark={watermarkIdentity}
             onUpdateExamDate={handleUpdateExamDate}
             onNavigate={(view) => {
               if (view === 'generator') {
@@ -638,6 +763,7 @@ export default function App() {
             packs={state.packs}
             initialPackId={flashcardPackId}
             speechRate={state.speechRate}
+            watermark={watermarkIdentity}
             onChangeSpeechRate={handleChangeSpeechRate}
             onGradeItem={handleGradeItem}
             onRestoreItemSrs={handleRestoreItemSrs}
@@ -654,6 +780,7 @@ export default function App() {
             initialMode={quizInitialMode}
             activeSourceExam={activeSourceExam}
             speechRate={state.speechRate}
+            watermark={watermarkIdentity}
             onRecordQuizResult={handleRecordQuizResult}
             onClearSourceExam={() => setActiveSourceExamId(null)}
             onOpenGenerator={() => handleOpenGenerator('source_exam')}
@@ -667,6 +794,16 @@ export default function App() {
             sourceExams={state.sourceExams ?? []}
             initialTab={generatorTab}
             speechRate={state.speechRate}
+            watermark={watermarkIdentity}
+            onOpenByokSettings={() => {
+              if (!authUser) {
+                setLoginReason('Vui lòng đăng nhập để cấu hình khóa Gemini BYOK cá nhân.');
+                setShowLoginModal(true);
+                return;
+              }
+              setShowByokModal(true);
+              void refreshByokStatus();
+            }}
             onSaveGeneratedPack={handleSaveGeneratedPack}
             onSaveSourceExam={handleSaveSourceExam}
             onPlaySourceExam={handlePlaySourceExam}
@@ -677,6 +814,7 @@ export default function App() {
         {activeView === 'library' && (
           <LibraryView
             state={state}
+            watermark={watermarkIdentity}
             onAddItemsBatch={handleAddImportedBatch}
             onAddManualItem={handleAddManualItem}
             onUpdateItem={handleUpdateItem}
@@ -685,6 +823,38 @@ export default function App() {
           />
         )}
       </main>
+
+      <LoginModal
+        open={showLoginModal}
+        reason={loginReason}
+        isOffline={isOffline}
+        onClose={() => {
+          setShowLoginModal(false);
+          setLoginReason(null);
+        }}
+        onLoginSuccess={(result) => void handleLoginSuccess(result)}
+      />
+
+      <ByokSettingsModal
+        open={showByokModal}
+        user={authUser}
+        status={byokStatus}
+        loading={byokLoading}
+        onClose={() => setShowByokModal(false)}
+        onRequireLogin={() => {
+          setShowByokModal(false);
+          setLoginReason('Vui lòng đăng nhập để quản lý khóa Gemini BYOK.');
+          setShowLoginModal(true);
+        }}
+        onStatusChange={(next) => {
+          setByokStatus(next);
+          showToast(
+            next.configured
+              ? `Đã cập nhật khóa Gemini BYOK (${next.maskedKey ?? '••••'})`
+              : 'Đã xóa khóa Gemini BYOK'
+          );
+        }}
+      />
 
       {/* Non-intrusive bottom-right feedback toast */}
       {toastMessage && (
